@@ -33,7 +33,18 @@ Telegram → worker/ (Cloudflare Worker, webhook)
 - `MASTER_BOT_TOKEN` — same bot token
 - `GH_PAT` — GitHub PAT with `repo` + `workflow` scope
 - `GITHUB_REPO` — `ccorryxx-bot/tg-story-downloader`
-- `ADMIN_ID` — your Telegram user id
+- `ADMIN_ID` — seed admin(s), comma-separated Telegram user ids
+  (e.g. `111111111,222222222`). These can't be removed via
+  `/removeadmin` — edit the secret directly to remove a seed admin.
+
+## Multi-admin
+- `ADMIN_ID` secret holds the permanent "seed" admins.
+- Any current admin can run `/addadmin <id>` / `/removeadmin <id>` /
+  `/admins` at runtime — extra admins are stored in the `ADMINS_KV`
+  namespace (bound in `wrangler.toml`), since secrets can't be edited
+  from inside a request.
+- Every admin who requests a story gets replies in their own chat —
+  `chat_id` is passed through per-request, not hardcoded.
 
 ## Deploy
 ```

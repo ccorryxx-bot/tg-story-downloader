@@ -2,9 +2,17 @@ name = "tg-story-downloader"
 main = "src/index.js"
 compatibility_date = "2026-01-01"
 
+# Stores dynamically-added admins (via /addadmin). Seed admin(s) still
+# come from the ADMIN_ID secret below — KV only holds *extra* admins.
+kv_namespaces = [
+  { binding = "ADMINS_KV", id = "04dd60774b05405eb541a6b5eaea97b6" }
+]
+
 # Set these via `wrangler secret put <name>` or the CF dashboard
 # (Worker → Settings → Variables and Secrets). Not stored in this repo:
 #   MASTER_BOT_TOKEN   — Telegram bot token
 #   GH_PAT             — GitHub PAT with `repo` + `workflow` scope (to trigger Actions)
 #   GITHUB_REPO        — e.g. "ccorryxx-bot/tg-story-downloader"
-#   ADMIN_ID           — your Telegram user id (admin-only gate)
+#   ADMIN_ID           — seed admin(s). Comma-separated for multiple,
+#                        e.g. "111111111,222222222". These can never be
+#                        removed via /removeadmin (edit the secret directly).

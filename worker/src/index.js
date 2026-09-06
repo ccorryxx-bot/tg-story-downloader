@@ -8,6 +8,12 @@
 // to the chat. No storage/presigned-link chain needed — story videos
 // are short, so direct bot upload is well within limits.
 //
+// Admins: ADMIN_ID secret holds one or more "seed" admins (comma-
+// separated), who can never be removed except by editing the secret.
+// Any current admin can add/remove *extra* admins at runtime via
+// /addadmin and /removeadmin — those are stored in the ADMINS_KV
+// namespace, since Worker secrets can't be changed from inside a request.
+//
 // UX rule: every admin message gets a reply. Nothing fails silently.
 // Only non-admin senders are ignored (intentional — bot doesn't reveal
 // itself to strangers).
@@ -15,6 +21,7 @@
 const STORY_LINK_RE = /https?:\/\/t\.me\/([a-zA-Z0-9_]+)\/s\/(\d+)/i;
 const NORMAL_LINK_RE = /https?:\/\/t\.me\/([a-zA-Z0-9_]+)\/(\d+)/i; // post link, no "/s/"
 const WORKFLOW_FILE = "download-story.yml";
+const KV_KEY = "extra_admins";
 
 const HELP_TEXT = `👋 *Story Downloader Bot*
 
@@ -26,11 +33,14 @@ https://t.me/username/s/123
 *Commands:*
 /start, /help — ဒီ message
 /status — နောက်ဆုံး GitHub Actions run status ကြည့်
+/admins — admin list ကြည့်
+/addadmin <telegram_user_id> — admin အသစ်ထည့်
+/removeadmin <telegram_user_id> — admin ဖြုတ်
 
 *Note:*
 • Public / friend-list ဖြစ်ထားတဲ့ story ချည်းပဲ ရနိုင်တယ် (Telegram-side privacy limit)
 • Download → send ~30s–2min ကြာနိုင်တယ် (video length အလိုက်)
-• Progress message တွေ step-by-step ပို့ပေးမယ်`;
+• Admin ဖြစ်သူတိုင်း admin အသစ် ထည့်/ဖြုတ် လုပ်နိုင်တယ် — ယုံကြည်ရသူချည်းပဲ ထည့်ပါ`;
 
 export default {
   async fetch(request, env) {
@@ -47,19 +57,21 @@ export default {
 
     const message = update.message;
     if (!message || !message.chat) {
-      return new Response("ok", { status: 200 }); // non-message update (edited_message, etc.) — nothing to reply to
+      return new Response("ok", { status: 200 }); // non-message update — nothing to reply to
     }
 
     const chatId = message.chat.id;
+    const seedAdmins = getSeedAdmins(env);
+    const extraAdmins = await getExtraAdmins(env);
+    const isAdmin = seedAdmins.has(String(chatId)) || extraAdmins.has(String(chatId));
 
-    // Only respond to the configured admin. Silent here is intentional:
-    // the bot shouldn't confirm its existence/purpose to random senders.
-    if (String(chatId) !== String(env.ADMIN_ID)) {
+    // Only respond to admins. Silent here is intentional: the bot
+    // shouldn't confirm its existence/purpose to random senders.
+    if (!isAdmin) {
       return new Response("ok", { status: 200 });
     }
 
-    // Non-text message (photo/video/sticker/document forwarded directly) —
-    // used to be silently dropped. Now: tell the admin why it won't work.
+    // Non-text message (photo/video/sticker/document forwarded directly)
     if (!message.text) {
       await sendMessage(env, chatId,
         "⚠️ Text ထဲက Story link ပဲ လက်ခံပါတယ် — photo/video/file ကို တိုက်ရိုက် ပို့လို့ မရဘူး။\n\n/start ရိုက်ပြီး usage ကြည့်ပါ။");
@@ -68,15 +80,59 @@ export default {
 
     const text = message.text.trim();
 
-    // Commands
     if (text === "/start" || text === "/help") {
       await sendMessage(env, chatId, HELP_TEXT);
       return new Response("ok", { status: 200 });
     }
 
     if (text === "/status") {
-      const status = await getLatestRunStatus(env);
-      await sendMessage(env, chatId, status);
+      await sendMessage(env, chatId, await getLatestRunStatus(env));
+      return new Response("ok", { status: 200 });
+    }
+
+    if (text === "/admins") {
+      const all = [...seedAdmins].map(id => `${id} (seed)`)
+        .concat([...extraAdmins].map(id => `${id}`));
+      await sendMessage(env, chatId, `👥 *Admins:*\n${all.join("\n")}`);
+      return new Response("ok", { status: 200 });
+    }
+
+    if (text.startsWith("/addadmin")) {
+      const newId = text.split(/\s+/)[1];
+      if (!newId || !/^\d+$/.test(newId)) {
+        await sendMessage(env, chatId,
+          "❌ Usage: /addadmin <telegram_user_id>\n\nဥပမာ: /addadmin 123456789");
+        return new Response("ok", { status: 200 });
+      }
+      if (seedAdmins.has(newId) || extraAdmins.has(newId)) {
+        await sendMessage(env, chatId, `ℹ️ ${newId} က admin ဖြစ်နေပြီးသားပါ။`);
+        return new Response("ok", { status: 200 });
+      }
+      extraAdmins.add(newId);
+      await saveExtraAdmins(env, extraAdmins);
+      await sendMessage(env, chatId, `✅ Admin added: ${newId}`);
+      return new Response("ok", { status: 200 });
+    }
+
+    if (text.startsWith("/removeadmin")) {
+      const targetId = text.split(/\s+/)[1];
+      if (!targetId || !/^\d+$/.test(targetId)) {
+        await sendMessage(env, chatId,
+          "❌ Usage: /removeadmin <telegram_user_id>\n\nဥပမာ: /removeadmin 123456789");
+        return new Response("ok", { status: 200 });
+      }
+      if (seedAdmins.has(targetId)) {
+        await sendMessage(env, chatId,
+          `❌ ${targetId} က seed admin ဖြစ်နေတယ် — ဒါကို command နဲ့ ဖြုတ်လို့ မရဘူး။ Cloudflare Worker Settings → ADMIN_ID secret ကို တိုက်ရိုက် ပြင်ရမယ်။`);
+        return new Response("ok", { status: 200 });
+      }
+      if (!extraAdmins.has(targetId)) {
+        await sendMessage(env, chatId, `ℹ️ ${targetId} က admin list ထဲ မရှိပါ။`);
+        return new Response("ok", { status: 200 });
+      }
+      extraAdmins.delete(targetId);
+      await saveExtraAdmins(env, extraAdmins);
+      await sendMessage(env, chatId, `✅ Admin removed: ${targetId}`);
       return new Response("ok", { status: 200 });
     }
 
@@ -108,14 +164,12 @@ export default {
       return new Response("ok", { status: 200 });
     }
 
-    // Unknown slash-command
     if (text.startsWith("/")) {
       await sendMessage(env, chatId,
         `❌ Unknown command: ${text}\n\n/start ရိုက်ပြီး usage ကြည့်ပါ။`);
       return new Response("ok", { status: 200 });
     }
 
-    // Anything else (random text, broken link, typo) — explicit "you did it wrong"
     await sendMessage(env, chatId,
       "❌ Story link format မှားနေတယ်။\n\n" +
       "မှန်တဲ့ ပုံစံ: https://t.me/username/s/123\n" +
@@ -123,6 +177,24 @@ export default {
     return new Response("ok", { status: 200 });
   },
 };
+
+function getSeedAdmins(env) {
+  return new Set((env.ADMIN_ID || "").split(",").map(s => s.trim()).filter(Boolean));
+}
+
+async function getExtraAdmins(env) {
+  try {
+    const raw = await env.ADMINS_KV.get(KV_KEY);
+    if (!raw) return new Set();
+    return new Set(JSON.parse(raw));
+  } catch {
+    return new Set();
+  }
+}
+
+async function saveExtraAdmins(env, set) {
+  await env.ADMINS_KV.put(KV_KEY, JSON.stringify([...set]));
+}
 
 async function dispatchWorkflow(env, inputs) {
   const url = `https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/${WORKFLOW_FILE}/dispatches`;
