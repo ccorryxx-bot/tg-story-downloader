@@ -1,0 +1,35 @@
+name: Download Story
+
+on:
+  workflow_dispatch:
+    inputs:
+      story_link:
+        description: "Telegram story link (https://t.me/<username>/s/<id>)"
+        required: true
+      chat_id:
+        description: "Telegram chat id to send the result to"
+        required: true
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install telethon requests
+
+      - name: Download + send story
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_STRING_SESSION: ${{ secrets.TG_STRING_SESSION }}
+          MASTER_BOT_TOKEN: ${{ secrets.MASTER_BOT_TOKEN }}
+          STORY_LINK: ${{ github.event.inputs.story_link }}
+          CHAT_ID: ${{ github.event.inputs.chat_id }}
+        run: python scripts/download_story.py
