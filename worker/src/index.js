@@ -7,8 +7,25 @@
 // Bot API cannot access story media) and sends the file straight back
 // to the chat. No storage/presigned-link chain needed — story videos
 // are short, so direct bot upload is well within limits.
+//
+// UX rule: every admin message gets a reply. Nothing fails silently.
+// Only non-admin senders are ignored (intentional — bot doesn't reveal
+// itself to strangers).
 
 const STORY_LINK_RE = /https?:\/\/t\.me\/([a-zA-Z0-9_]+)\/s\/(\d+)/i;
+const NORMAL_LINK_RE = /https?:\/\/t\.me\/([a-zA-Z0-9_]+)\/(\d+)/i; // post link, no "/s/"
+
+const HELP_TEXT = `👋 *Story Downloader Bot*
+
+Job: Telegram Story link ပေးရင် download လုပ်ပြီး ဒီ chat ဆီ ပြန်ပို့ပေးမယ်။
+
+*Usage:*
+https://t.me/username/s/123
+
+*Note:*
+• Public / friend-list ဖြစ်ထားတဲ့ story ချည်းပဲ ရနိုင်တယ် (Telegram-side privacy limit)
+• Download → send ~30s–2min ကြာနိုင်တယ် (video length အလိုက်)
+• Progress message တွေ step-by-step ပို့ပေးမယ်`;
 
 export default {
   async fetch(request, env) {
@@ -24,39 +41,75 @@ export default {
     }
 
     const message = update.message;
-    if (!message || !message.text) {
-      return new Response("ok", { status: 200 });
+    if (!message || !message.chat) {
+      return new Response("ok", { status: 200 }); // non-message update (edited_message, etc.) — nothing to reply to
     }
 
     const chatId = message.chat.id;
-    const text = message.text.trim();
 
-    // Only respond to the configured admin — same pattern as the other bots.
+    // Only respond to the configured admin. Silent here is intentional:
+    // the bot shouldn't confirm its existence/purpose to random senders.
     if (String(chatId) !== String(env.ADMIN_ID)) {
       return new Response("ok", { status: 200 });
     }
 
-    const match = text.match(STORY_LINK_RE);
-    if (!match) {
+    // Non-text message (photo/video/sticker/document forwarded directly) —
+    // used to be silently dropped. Now: tell the admin why it won't work.
+    if (!message.text) {
       await sendMessage(env, chatId,
-        "Story link ပို့ပါ — ဥပမာ: https://t.me/username/s/123");
+        "⚠️ Text ထဲက Story link ပဲ လက်ခံပါတယ် — photo/video/file ကို တိုက်ရိုက် ပို့လို့ မရဘူး။\n\n/start ရိုက်ပြီး usage ကြည့်ပါ။");
       return new Response("ok", { status: 200 });
     }
 
-    const [, username, storyId] = match;
+    const text = message.text.trim();
 
-    await sendMessage(env, chatId, `📥 Story queued — @${username}/${storyId}`);
-
-    const dispatched = await dispatchWorkflow(env, {
-      story_link: text,
-      chat_id: String(chatId),
-    });
-
-    if (!dispatched.ok) {
-      await sendMessage(env, chatId,
-        `❌ Dispatch failed: HTTP ${dispatched.status}`);
+    // Commands — /start and /help used to fall through to a generic
+    // "send a link" fallback. Now handled explicitly.
+    if (text === "/start" || text === "/help") {
+      await sendMessage(env, chatId, HELP_TEXT);
+      return new Response("ok", { status: 200 });
     }
 
+    // Correct story-link format → proceed
+    const storyMatch = text.match(STORY_LINK_RE);
+    if (storyMatch) {
+      const [, username, storyId] = storyMatch;
+      await sendMessage(env, chatId, `📥 Story queued — @${username}/${storyId}`);
+
+      const dispatched = await dispatchWorkflow(env, {
+        story_link: text,
+        chat_id: String(chatId),
+      });
+
+      if (!dispatched.ok) {
+        await sendMessage(env, chatId,
+          `❌ Dispatch failed — HTTP ${dispatched.status}.\n` +
+          `GH_PAT (repo+workflow scope) / GITHUB_REPO secret ကို check ပါ။`);
+      }
+      return new Response("ok", { status: 200 });
+    }
+
+    // Looks like a t.me link but missing "/s/" — specific error, not generic
+    const normalMatch = text.match(NORMAL_LINK_RE);
+    if (normalMatch) {
+      await sendMessage(env, chatId,
+        "❌ ဒါက Story link မဟုတ်ဘူး — ပုံမှန် post/channel link ဖြစ်နေတယ်။\n\n" +
+        "Story link မှာ \"/s/\" ပါရမယ်: https://t.me/username/s/123");
+      return new Response("ok", { status: 200 });
+    }
+
+    // Unknown slash-command
+    if (text.startsWith("/")) {
+      await sendMessage(env, chatId,
+        `❌ Unknown command: ${text}\n\n/start ရိုက်ပြီး usage ကြည့်ပါ။`);
+      return new Response("ok", { status: 200 });
+    }
+
+    // Anything else (random text, broken link, typo) — explicit "you did it wrong"
+    await sendMessage(env, chatId,
+      "❌ Story link format မှားနေတယ်။\n\n" +
+      "မှန်တဲ့ ပုံစံ: https://t.me/username/s/123\n" +
+      "/start ရိုက်ပြီး usage ကြည့်ပါ။");
     return new Response("ok", { status: 200 });
   },
 };
@@ -81,6 +134,6 @@ async function sendMessage(env, chatId, text) {
   await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chat_id: chatId, text }),
+    body: JSON.stringify({ chat_id: chatId, text, parse_mode: "Markdown" }),
   });
 }
