@@ -5,7 +5,7 @@ import asyncio
 import requests
 from telethon.sync import TelegramClient
 from telethon.sessions import StringSession
-from telethon import functions
+from telethon import functions, utils
 
 # ── Env ───────────────────────────────────────────────────────────────────────
 API_ID          = int(os.environ.get("TG_API_ID", 0))
@@ -104,13 +104,14 @@ def send_photo(local_path, caption=""):
 async def resolve_peer(client, source):
     """Turn the source into an input entity Telethon can actually use.
 
-    A bare numeric id has no access_hash, so it only works once the session
-    has cached the peer — the username is therefore tried first and the id
-    kept as a fallback for handles that have since changed.
+    `get_input_entity("name")` only works for peers the session already
+    cached, so a fresh username needs a real network resolve first. A bare
+    numeric id has no access_hash and is kept as a last-resort fallback for
+    handles that have since changed.
     """
     if source.username:
         try:
-            return await client.get_input_entity(source.username)
+            return utils.get_input_peer(await client.get_entity(source.username))
         except Exception as e:
             print(f"[WARN] username resolve failed ({e}); trying peer id", flush=True)
     if source.peer_id:
@@ -119,7 +120,7 @@ async def resolve_peer(client, source):
 
 
 async def fetch_stories(client, source):
-    """Resolve the story (or the whole active story set) for a source."""
+    """Resolve the story (or the whole story set) for a source."""
     try:
         peer = await resolve_peer(client, source)
         if source.single:
@@ -127,16 +128,39 @@ async def fetch_stories(client, source):
                 functions.stories.GetStoriesByIDRequest(peer=peer, id=[source.story_id])
             )
             return list(result.stories)
-        result = await client(functions.stories.GetPeerStoriesRequest(peer=peer))
-        items = result.stories
-        # Depending on the telethon version this is either a plain list or a
-        # Stories container wrapping a vector.
-        print(f"[INFO] peer-stories type={type(items).__name__} n={len(items) if hasattr(items, '__len__') else '?'}", flush=True)
-        if hasattr(items, "stories"):
-            items = items.stories
-        print(f"[INFO] unwrapped n={len(items)} ids={[getattr(s, 'id', None) for s in items]}", flush=True)
+
+        # Two passes: active stories, then the pinned/archive pages. Accounts
+        # we are not subscribed to frequently answer GetPeerStories with an
+        # empty vector, but GetPinnedStories still walks their archive.
+        found = {}
+        try:
+            live = await client(functions.stories.GetPeerStoriesRequest(peer=peer))
+            items = live.stories
+            if hasattr(items, "stories"):  # Stories container in some versions
+                items = items.stories
+            for story in items or []:
+                found[story.id] = story
+            print(f"[INFO] active stories: {len(found)}", flush=True)
+        except Exception as e:
+            print(f"[WARN] GetPeerStories failed: {e}", flush=True)
+
+        offset = 0
+        while True:
+            page = await client(
+                functions.stories.GetPinnedStoriesRequest(peer=peer, offset_id=offset, limit=100)
+            )
+            batch = list(page.stories or [])
+            if not batch:
+                break
+            for story in batch:
+                found.setdefault(story.id, story)
+            offset = batch[-1].id
+            if len(batch) < 100:
+                break
+        print(f"[INFO] total stories incl. archive: {len(found)}", flush=True)
+
         # Deleted/skipped items carry no media; drop them early.
-        return [s for s in items if getattr(s, "media", None)]
+        return [found[k] for k in sorted(found) if getattr(found[k], "media", None)]
     except Exception as e:
         send_message(f"❌ Story fetch failed for {source.label} (privacy/expired?): {e}")
         return []
