@@ -141,16 +141,30 @@ async def main():
     if not await client.is_user_authorized():
         fail("uploader session not authorized — check the secret value")
 
-    # Public story. `InputPrivacyRuleAll` only exists in newer Telethon
-    # layers, so fall back to contacts rather than crash on an import-time name.
-    rule = getattr(types, "InputPrivacyRuleAll", None) or types.InputPrivacyRuleContacts
+    # Public story. The input rule class is InputPrivacyValueAllowAll; the
+    # "Rule" spelling only exists in some Telethon builds.
+    rule = getattr(types, "InputPrivacyValueAllowAll", None) or types.InputPrivacyValueAllowContacts
 
     try:
+        # upload_file returns a bare InputFile; SendStory needs InputMedia, so
+        # the upload has to be wrapped per media type.
         uploaded = await client.upload_file(local_path)
+        if MEDIA_TYPE == "video":
+            media = types.InputMediaUploadedDocument(
+                mime_type="video/mp4",
+                file=uploaded,
+                attributes=[
+                    types.DocumentAttributeVideo(
+                        duration=0, w=0, h=0, supports_streaming=True
+                    )
+                ],
+            )
+        else:
+            media = types.InputMediaUploadedPhoto(file=uploaded)
         result = await client(
             functions.stories.SendStoryRequest(
                 peer=types.InputPeerSelf(),
-                media=uploaded,
+                media=media,
                 privacy_rules=[rule()],
                 caption="",
                 period=86400,
