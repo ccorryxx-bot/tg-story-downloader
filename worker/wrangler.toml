@@ -8,6 +8,35 @@ kv_namespaces = [
   { binding = "ADMINS_KV", id = "04dd60774b05405eb541a6b5eaea97b6" }
 ]
 
+# D1 metadata + R2 media for the dashboard (sources, stories, pools,
+# uploaders, schedules, queue). Created with `wrangler d1 create` /
+# `wrangler r2 bucket create`; ids are account-specific.
+[[d1_databases]]
+binding = "DB"
+database_name = "tg-story-downloader"
+database_id = "3517ff07-7fe4-4dff-9687-5371c3bd0477"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "tg-story-media"
+
+# Dashboard is served from public/ by the static-assets binding.
+# The Worker always runs first (the array form is ignored by the local
+# dev server); it delegates everything outside /tg/webhook, /api/* and
+# /media/* to the assets binding.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = true
+
+[vars]
+# open | access | token — see src/auth.js. Switch to `access` once the
+# dashboard sits behind Cloudflare Access.
+AUTH_MODE = "open"
+# Off until the follow-up workflows exist; the API call then just logs.
+DISPATCH_ENABLED = "false"
+
 # Set these via `wrangler secret put <name>` or the CF dashboard
 # (Worker → Settings → Variables and Secrets). Not stored in this repo:
 #   MASTER_BOT_TOKEN   — Telegram bot token
