@@ -12,6 +12,9 @@ on:
       peer_id:
         description: "Optional numeric peer id (preferred over the username when set)"
         required: false
+      source_id:
+        description: "Optional dashboard source id — files are pushed back to /api/ingest/source/<id>"
+        required: false
 
 # The downloader session is single-use, so runs must not overlap.
 concurrency:
@@ -42,4 +45,7 @@ jobs:
           STORY_LINK: ${{ github.event.inputs.story_link }}
           CHAT_ID: ${{ github.event.inputs.chat_id }}
           PEER_ID: ${{ github.event.inputs.peer_id }}
+          SOURCE_ID: ${{ github.event.inputs.source_id }}
+          INGEST_URL: https://tg-story-downloader.ccorryxx.workers.dev
+          INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
         run: python scripts/download_story.py

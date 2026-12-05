@@ -17,6 +17,9 @@ BOT_TOKEN       = os.environ.get("MASTER_BOT_TOKEN", "")
 STORY_LINK      = os.environ.get("STORY_LINK", "")
 CHAT_ID         = os.environ.get("CHAT_ID", "")
 PEER_ID         = os.environ.get("PEER_ID", "").strip()
+SOURCE_ID       = os.environ.get("SOURCE_ID", "").strip()
+INGEST_URL      = os.environ.get("INGEST_URL", "").rstrip("/")
+INGEST_SECRET   = os.environ.get("INGEST_SECRET", "")
 
 STORY_LINK_RE = re.compile(
     r"(?:https?://)?(?:www\.)?t\.me/([a-zA-Z0-9_]+)(?:/s/(\d+))?", re.I
@@ -200,9 +203,9 @@ async def fetch_stories(client, source):
 
 
 async def send_story(client, story, label):
-    """Download one story, send it back, and return True on success."""
+    """Download one story, send it back, and return (sent_ok, path, is_video)."""
     if not story.media:
-        return False
+        return False, None, False
 
     local_path = f"/tmp/story_{story.id}"
     await client.download_media(story.media, file=local_path)
@@ -212,18 +215,53 @@ async def send_story(client, story, label):
     matches = glob.glob(local_path + "*")
     if not matches:
         send_message(f"❌ Download failed for {label}/{story.id} — no file written")
-        return False
+        return False, None, False
     file_path = matches[0]
 
     is_video = file_path.lower().endswith((".mp4", ".mov", ".webm"))
     ok = send_video(file_path, caption=f"{label} story") if is_video \
         else send_photo(file_path, caption=f"{label} story")
 
-    os.remove(file_path)
-
     if not ok:
         send_message(f"❌ Send back to Telegram failed for {label}/{story.id}")
-    return ok
+    return ok, file_path, is_video
+
+
+def ingest_ready():
+    return bool(INGEST_URL and INGEST_SECRET and SOURCE_ID)
+
+
+def store_file(story, file_path, is_video):
+    """Push one finished file to the Worker so it lands in R2. Never raises."""
+    if not ingest_ready():
+        return False
+    params = {
+        "story_id": story.id,
+        "media_type": "video" if is_video else "photo",
+        "caption": (getattr(story, "caption", "") or "")[:1024],
+        "captured_at": story.date.isoformat() if getattr(story, "date", None) else "",
+    }
+    try:
+        with open(file_path, "rb") as body:
+            # The file object streams in chunks, so a 40-story run never holds
+            # more than one file in memory.
+            r = requests.post(
+                f"{INGEST_URL}/api/ingest/source/{SOURCE_ID}",
+                params=params,
+                data=body,
+                headers={
+                    "x-ingest-secret": INGEST_SECRET,
+                    "content-type": "video/mp4" if is_video else "image/jpeg",
+                },
+                timeout=120,
+            )
+        if r.status_code != 200:
+            print(f"[WARN] store {story.id} failed: HTTP {r.status_code} {r.text[:200]}", flush=True)
+            return False
+        return True
+    except Exception as e:
+        print(f"[WARN] store {story.id} failed: {e}", flush=True)
+        return False
 
 
 async def main():
@@ -254,10 +292,21 @@ async def main():
 
     send_message(f"📥 Downloading {len(stories)} story item(s): {[s.id for s in stories][:20]}")
     sent = 0
-    for story in stories:
+    stored = 0
+    attempted = len(stories)
+    for index, story in enumerate(stories, 1):
         try:
-            if await send_story(client, story, f"@{source.username}"):
+            ok, file_path, is_video = await send_story(client, story, f"@{source.username}")
+            if ok:
                 sent += 1
+                if file_path:
+                    # A store miss must not fail the run — Telegram already has
+                    # the file, only the R2 copy is affected.
+                    if store_file(story, file_path, is_video):
+                        stored += 1
+                        print(f"[INFO] stored {stored}/{index}", flush=True)
+            if file_path:
+                os.remove(file_path)
         except Exception as e:
             send_message(f"❌ Story @{source.username}/{story.id} failed: {e}")
     await client.disconnect()
@@ -266,7 +315,10 @@ async def main():
         send_message("❌ Nothing could be downloaded")
         sys.exit(1)
 
-    send_message(f"✅ Done — {sent}/{len(stories)} sent")
+    if ingest_ready():
+        send_message(f"✅ Done — sent {sent}/{attempted}, stored {stored}/{attempted}")
+    else:
+        send_message(f"✅ Done — {sent}/{attempted} sent")
 
 
 if __name__ == "__main__":

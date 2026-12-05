@@ -18,6 +18,8 @@ export async function dispatchDownload(env, { storyLink, chatId, kind, refId, pe
 
   const inputs = { story_link: storyLink, chat_id: chatId };
   if (peerId) inputs.peer_id = String(peerId);
+  // Lets the runner push downloaded files back to /api/ingest/source/<id>.
+  if (kind === "download-source" && refId) inputs.source_id = String(refId);
 
   const url = `https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/${WORKFLOW_FILE}/dispatches`;
   let res;
