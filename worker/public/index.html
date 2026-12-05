@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Story Downloader · Admin</title>
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><text y='14' font-size='14'>📥</text></svg>" />
+  </head>
+  <body>
+    <div class="shell">
+      <nav class="sidebar" aria-label="Sections">
+        <a class="brand" href="#/overview">Story Downloader<span>admin dashboard</span></a>
+        <a class="nav-link" href="#/overview" data-route="overview">Overview</a>
+        <a class="nav-link" href="#/sources" data-route="sources">Sources</a>
+        <a class="nav-link" href="#/pools" data-route="pools">Pools</a>
+        <a class="nav-link" href="#/uploaders" data-route="uploaders">Uploaders</a>
+        <a class="nav-link" href="#/schedule" data-route="schedule">Schedule</a>
+        <a class="nav-link" href="#/queue" data-route="queue">Queue</a>
+        <a class="nav-link" href="#/runs" data-route="runs">Runs</a>
+        <p class="sidebar-foot" id="session-foot">checking session…</p>
+      </nav>
+      <main class="main" id="view" tabindex="-1">
+        <p class="skeleton">Loading…</p>
+      </main>
+    </div>
+    <script src="/app.js"></script>
+  </body>
+</html>
