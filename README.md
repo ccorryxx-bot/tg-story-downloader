@@ -15,6 +15,10 @@ A numeric peer id (dashboard `peer_id`) is preferred over the username when
 `PEER_ID` is set — it survives handle changes and works for channels the
 session can't resolve by handle.
 
+A channel the session never joined exposes no story state at all, so a fully
+empty result is retried once after `channels.joinChannel` (the downloader
+account is disposable, and staying joined makes later runs cheaper).
+
 ## Why Telethon (not Bot API)
 Telegram's Bot API cannot access story media at all — a forwarded story
 only exposes `{chat, id}`, no `file_id`. Downloading story content requires
