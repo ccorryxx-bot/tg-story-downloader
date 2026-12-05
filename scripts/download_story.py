@@ -5,7 +5,7 @@ import asyncio
 import requests
 from telethon.sync import TelegramClient
 from telethon.sessions import StringSession
-from telethon import functions, utils
+from telethon import functions, types, utils
 
 # ── Env ───────────────────────────────────────────────────────────────────────
 API_ID          = int(os.environ.get("TG_API_ID", 0))
@@ -124,6 +124,50 @@ async def resolve_peer(client, source):
     raise ValueError(f"cannot resolve {source.label}")
 
 
+async def collect_stories(client, peer):
+    """Live stories plus the pinned archive, keyed by story id."""
+    found = {}
+    try:
+        live = await client(functions.stories.GetPeerStoriesRequest(peer=peer))
+        items = live.stories
+        if hasattr(items, "stories"):  # Stories container in some versions
+            items = items.stories
+        for story in items or []:
+            found[story.id] = story
+        print(f"[INFO] active stories: {len(found)}", flush=True)
+    except Exception as e:
+        print(f"[WARN] GetPeerStories failed: {e}", flush=True)
+
+    offset = 0
+    while True:
+        page = await client(
+            functions.stories.GetPinnedStoriesRequest(peer=peer, offset_id=offset, limit=100)
+        )
+        batch = list(page.stories or [])
+        if not batch:
+            break
+        for story in batch:
+            found.setdefault(story.id, story)
+        offset = batch[-1].id
+        if len(batch) < 100:
+            break
+    return found
+
+
+async def join_channel(client, peer):
+    """Join a channel so its story state becomes visible. True on success."""
+    try:
+        await client(functions.channels.JoinChannelRequest(channel=peer))
+        print("[INFO] joined channel — retrying", flush=True)
+    except Exception as e:
+        if "AlreadyParticipant" not in type(e).__name__:
+            print(f"[WARN] join failed: {e}", flush=True)
+            return False
+        print("[INFO] already joined — retrying", flush=True)
+    await asyncio.sleep(3)
+    return True
+
+
 async def fetch_stories(client, source):
     """Resolve the story (or the whole story set) for a source."""
     try:
@@ -134,44 +178,18 @@ async def fetch_stories(client, source):
             )
             return list(result.stories)
 
-        # Two passes: active stories, then the pinned/archive pages. Accounts
-        # we are not subscribed to frequently answer GetPeerStories with an
-        # empty vector, but GetPinnedStories still walks their archive.
-        found = {}
-        try:
-            me = await client.get_me()
-            print(f"[INFO] session account: id={getattr(me,'id',None)} @{getattr(me,'username',None)}", flush=True)
-            print(f"[DIAG] peer={type(peer).__name__} hash={getattr(peer,'access_hash',None)}", flush=True)
-            glob = await client(functions.stories.GetAllStoriesRequest(hidden=True))
-            print(f"[DIAG] global={glob!r}"[:400], flush=True)
-            print(f"[INFO] global peer_stories={len(glob.peer_stories or [])}", flush=True)
-        except Exception as e:
-            print(f"[WARN] account probe failed: {e}", flush=True)
-        try:
-            live = await client(functions.stories.GetPeerStoriesRequest(peer=peer))
-            print(f"[DIAG] live={live!r}"[:600], flush=True)
-            items = live.stories
-            if hasattr(items, "stories"):  # Stories container in some versions
-                items = items.stories
-            for story in items or []:
-                found[story.id] = story
-            print(f"[INFO] active stories: {len(found)}", flush=True)
-        except Exception as e:
-            print(f"[WARN] GetPeerStories failed: {e}", flush=True)
+        me = await client.get_me()
+        print(f"[INFO] session account: id={getattr(me,'id',None)} @{getattr(me,'username',None)}", flush=True)
+        print(f"[INFO] peer={type(peer).__name__}", flush=True)
 
-        offset = 0
-        while True:
-            page = await client(
-                functions.stories.GetPinnedStoriesRequest(peer=peer, offset_id=offset, limit=100)
-            )
-            batch = list(page.stories or [])
-            if not batch:
-                break
-            for story in batch:
-                found.setdefault(story.id, story)
-            offset = batch[-1].id
-            if len(batch) < 100:
-                break
+        found = await collect_stories(client, peer)
+        if not found and isinstance(peer, types.InputPeerChannel):
+            # A channel the session never joined exposes no story state at all
+            # (GetPeerStories answers 0 and the archive is empty), so join it
+            # once — the downloader account is disposable, and staying joined
+            # makes every later run cheaper.
+            if await join_channel(client, peer):
+                found = await collect_stories(client, peer)
         print(f"[INFO] total stories incl. archive: {len(found)}", flush=True)
 
         # Deleted/skipped items carry no media; drop them early.
