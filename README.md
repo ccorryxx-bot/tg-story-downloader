@@ -48,6 +48,14 @@ Telegram send stays the delivery path.
 - `TG_API_ID`, `TG_API_HASH`, `TG_STRING_SESSION` — Telethon user session
 - `MASTER_BOT_TOKEN` — Telegram bot token
 - `INGEST_SECRET` — shared with the Worker; authenticates the R2 upload
+- `UPLOADER_TG_API_ID`, `UPLOADER_TG_API_HASH` — app credentials used for
+  posting (keep them separate from `TG_API_*` so the downloader throwaway can
+  never post)
+- `UPLOADER_TG_STRING_SESSION` — fallback session for every uploader
+- `UPLOADER_SESSION_<LABEL>` — one per uploader, label upper-cased with
+  spaces/dashes as underscores (`acct-alpha` → `UPLOADER_SESSION_ACCT_ALPHA`).
+  A per-label secret wins; the fallback only applies when it is absent. Add a
+  matching env line in `.github/workflows/post-story.yml` for each new label.
 
 **Cloudflare Worker secrets** (`wrangler secret put <name>`, from `worker/`):
 - `MASTER_BOT_TOKEN` — same bot token
@@ -78,6 +86,8 @@ Routes:
 - `/api/*` — JSON API, auth-gated
 - `POST /api/ingest/source/:id` — raw-body media upload from Actions
   (`X-Ingest-Secret`, the only `/api` route outside the dashboard cookie)
+- `GET /api/ingest/story/:id` — media stream for the post runner
+- `POST /api/ingest/post/:id` — post result callback (`{ok, error, tg_story_id}`)
 - `/media/:key` — R2 object stream, inline (thumbnails)
 - everything else — dashboard assets
 
