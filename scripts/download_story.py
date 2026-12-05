@@ -18,7 +18,21 @@ STORY_LINK      = os.environ.get("STORY_LINK", "")
 CHAT_ID         = os.environ.get("CHAT_ID", "")
 PEER_ID         = os.environ.get("PEER_ID", "").strip()
 
-STORY_LINK_RE = re.compile(r"https?://t\.me/([a-zA-Z0-9_]+)(?:/s/(\d+))?", re.I)
+STORY_LINK_RE = re.compile(
+    r"(?:https?://)?(?:www\.)?t\.me/([a-zA-Z0-9_]+)(?:/s/(\d+))?", re.I
+)
+BARE_USERNAME_RE = re.compile(r"^@?([a-zA-Z0-9_]{3,32})$")
+
+
+def parse_source(raw):
+    """Accept a story link, a bare channel link, or just a username/@username."""
+    hit = STORY_LINK_RE.search(raw)
+    if hit:
+        return hit.group(1), hit.group(2)
+    hit = BARE_USERNAME_RE.match(raw.strip())
+    if hit:
+        return hit.group(1), None
+    return None, None
 
 
 class Source:
@@ -95,8 +109,9 @@ async def fetch_stories(client, source):
                 functions.stories.GetStoriesByIDRequest(peer=source.peer, id=[source.story_id])
             )
             return list(result.stories)
-        result = await client(functions.stories.GetStoriesRequest(peer=source.peer))
-        return list(result.stories)
+        result = await client(functions.stories.GetPeerStoriesRequest(peer=source.peer))
+        # Deleted/skipped items carry no media; drop them early.
+        return [s for s in result.stories if getattr(s, "media", None)]
     except Exception as e:
         send_message(f"❌ Story fetch failed for {source.label} (privacy/expired?): {e}")
         return []
@@ -130,13 +145,12 @@ async def send_story(client, story, label):
 
 
 async def main():
-    link_match = STORY_LINK_RE.search(STORY_LINK)
-    if not link_match:
+    username, story_id = parse_source(STORY_LINK)
+    if not username:
         send_message(f"❌ Invalid story link or username: {STORY_LINK}")
         sys.exit(1)
 
-    story_id = link_match.group(2)
-    source = Source(link_match.group(1), int(story_id) if story_id else None, PEER_ID)
+    source = Source(username, int(story_id) if story_id else None, PEER_ID)
 
     send_message(f"📡 Session connecting — {source.label}...")
     if not source.single:

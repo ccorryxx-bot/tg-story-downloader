@@ -77,6 +77,7 @@ function methodNotAllowed(method) {
 // POST /api/sources/:id/download — pull this source's stories now.
 async function sourceDownload(db, env, id) {
   const source = await one(db, "SELECT * FROM sources WHERE id = ?", id);
+  if (!source) return notFound("source not found");
   const result = await dispatchDownload(env, {
     storyLink: `https://t.me/${source.telegram_username}`,
     chatId: String(env.ADMIN_ID || "").trim(),
