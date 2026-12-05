@@ -222,9 +222,9 @@ async function sourcesRoute(db, env, id, mode, request) {
     sets.push("telegram_username = ?");
     vals.push(str(body.telegram_username, "telegram_username", { required: true, max: 32, pattern: USERNAME_RE }));
   }
-  if (body.peer_id !== undefined && body.peer_id !== null && body.peer_id !== "") {
+  if (body.peer_id !== undefined) {
     sets.push("peer_id = ?");
-    vals.push(int(body.peer_id, "peer_id"));
+    vals.push(body.peer_id === null || body.peer_id === "" ? null : int(body.peer_id, "peer_id"));
   }
   if (body.active !== undefined) {
     sets.push("active = ?");
