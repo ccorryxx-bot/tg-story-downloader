@@ -50,8 +50,10 @@ class Source:
 
 
 def send_message(text):
+    # Always mirror to stdout: the Actions log is the only place to debug a
+    # run after the fact, so the Telegram path must never be the only sink.
+    print(text, flush=True)
     if not BOT_TOKEN or not CHAT_ID:
-        print(text)
         return
     try:
         requests.post(
@@ -154,7 +156,7 @@ async def main():
         await client.disconnect()
         sys.exit(1)
 
-    send_message(f"📥 Downloading {len(stories)} story item(s)...")
+    send_message(f"📥 Downloading {len(stories)} story item(s): {[s.id for s in stories][:20]}")
     sent = 0
     for story in stories:
         try:
@@ -172,4 +174,11 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except SystemExit:
+        raise
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)
