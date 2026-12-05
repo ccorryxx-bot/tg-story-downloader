@@ -20,6 +20,14 @@ export default {
       return json({ ok: true, mode: env.AUTH_MODE || "open" });
     }
 
+    // The Actions runner has no dashboard cookie — it authenticates with
+    // X-Ingest-Secret instead.
+    if (url.pathname.startsWith("/api/ingest/")) {
+      if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+      if (!ingestAuthed(request, env)) return json({ error: "unauthorized" }, 401);
+      return guarded((req, e, u) => handleApi(req, u, e))(request, env, url);
+    }
+
     if (url.pathname.startsWith("/api/") || url.pathname === "/media/" || url.pathname.startsWith("/media/")) {
       // token mode can hand out the cookie from the sign-in form
       if (url.pathname === "/api/login" && request.method === "POST") {
@@ -56,6 +64,13 @@ function guarded(handler) {
       return json({ error: status === 500 ? String(e && e.message) : String(e.message) }, status);
     }
   };
+}
+
+function ingestAuthed(request, env) {
+  const expected = env.INGEST_SECRET;
+  if (!expected) return false;
+  const supplied = request.headers.get("x-ingest-secret") || "";
+  return !!supplied && timingSafeEqual(supplied, expected);
 }
 
 async function login(request, env) {

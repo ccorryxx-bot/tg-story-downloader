@@ -46,3 +46,6 @@ DISPATCH_ENABLED = "true"
 #   ADMIN_ID           — seed admin(s). Comma-separated for multiple,
 #                        e.g. "111111111,222222222". These can never be
 #                        removed via /removeadmin (edit the secret directly).
+#   INGEST_SECRET      - shared secret the Actions runner sends on
+#                        POST /api/ingest/source/:id (mirror it as the repo
+#                        secret INGEST_SECRET).

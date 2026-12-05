@@ -1,6 +1,6 @@
 // Dashboard JSON API. Every route is auth-gated by the caller (router).
 
-import { json, bad, notFound, pick, str, int, bool01, idFromParam, HHMM_RE, USERNAME_RE } from "./http.js";
+import { HttpError, json, bad, notFound, pick, str, int, oneOf, bool01, idFromParam, HHMM_RE, USERNAME_RE } from "./http.js";
 import { seedIfNeeded } from "./seed.js";
 import { dispatchDownload } from "./github.js";
 import { notifyAdmin } from "./bot.js";
@@ -22,6 +22,12 @@ export async function handleApi(request, url, env) {
 
   if (path === "/api/session") {
     return json({ mode: env.AUTH_MODE || "open", dispatchEnabled: env.DISPATCH_ENABLED === "true" });
+  }
+
+  const ingest = path.match(/^\/api\/ingest\/source\/(\d+)$/);
+  if (ingest) {
+    if (method !== "POST") return methodNotAllowed(method);
+    return ingestStory(db, env, request, url, idFromParam(ingest[1]));
   }
 
   await seedIfNeeded(db);
@@ -94,6 +100,57 @@ async function sourceDownload(db, env, id) {
     await notifyAdmin(env, `⚪ Dashboard: download requested for @${source.telegram_username} (workflow dispatch is off).`);
   }
   return json({ ok: true, dispatch: result });
+}
+
+// POST /api/ingest/source/:id — the Actions runner pushes one downloaded file.
+// Raw body is the media; metadata rides in the query string. Auth is
+// X-Ingest-Secret (checked by the router), not the dashboard cookie.
+const INGEST_MAX_BYTES = 100 * 1024 * 1024;
+const MEDIA_EXT = { video: "mp4", photo: "jpg" };
+
+async function ingestStory(db, env, request, url, id) {
+  if (!env.MEDIA) throw new HttpError(500, "R2 not bound");
+  const source = await one(db, "SELECT id, telegram_username FROM sources WHERE id = ?", id);
+  if (!source) return notFound("source not found");
+
+  const q = url.searchParams;
+  const storyId = int(q.get("story_id"), "story_id", { required: true, min: 1 });
+  const mediaType = oneOf(q.get("media_type") || "photo", "media_type", ["video", "photo"]);
+  const caption = str(q.get("caption"), "caption", { max: 1024 }) || null;
+  const capturedAt = str(q.get("captured_at"), "captured_at", { max: 40 }) || nowIso();
+
+  const length = Number(request.headers.get("content-length") || 0);
+  if (length > INGEST_MAX_BYTES) {
+    return json({ error: `file too large (max ${INGEST_MAX_BYTES} bytes)` }, 413);
+  }
+  if (!request.body) return bad("empty body");
+
+  // Keys are lowercased so a Mixed-Case username still resolves through
+  // /media/<key> without any normalisation at read time.
+  const folder = (source.telegram_username.replace(/[^a-zA-Z0-9_.-]/g, "") || "source").toLowerCase();
+  const key = `${folder}/${storyId}.${MEDIA_EXT[mediaType]}`;
+  const contentType = mediaType === "video" ? "video/mp4" : "image/jpeg";
+
+  await env.MEDIA.put(key, request.body, { httpMetadata: { contentType } });
+  const stored = length || (await env.MEDIA.head(key))?.size || 0;
+
+  await db
+    .prepare(
+      `INSERT INTO stories (source_id, story_id, media_type, r2_key, size_bytes, caption, captured_at, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'stored')
+       ON CONFLICT(source_id, story_id) DO UPDATE SET
+         media_type = excluded.media_type,
+         r2_key = excluded.r2_key,
+         size_bytes = excluded.size_bytes,
+         caption = excluded.caption,
+         captured_at = excluded.captured_at,
+         status = 'stored'`,
+    )
+    .bind(id, storyId, mediaType, key, stored, caption, capturedAt)
+    .run();
+  await db.prepare("UPDATE sources SET last_polled_at = ? WHERE id = ?").bind(nowIso(), id).run();
+
+  return json({ ok: true, key, size: stored });
 }
 
 // ── uploader ↔ pool links ────────────────────────────────────────────
