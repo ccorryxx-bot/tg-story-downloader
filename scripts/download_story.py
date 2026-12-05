@@ -131,8 +131,10 @@ async def fetch_stories(client, source):
         items = result.stories
         # Depending on the telethon version this is either a plain list or a
         # Stories container wrapping a vector.
+        print(f"[INFO] peer-stories type={type(items).__name__} n={len(items) if hasattr(items, '__len__') else '?'}", flush=True)
         if hasattr(items, "stories"):
             items = items.stories
+        print(f"[INFO] unwrapped n={len(items)} ids={[getattr(s, 'id', None) for s in items]}", flush=True)
         # Deleted/skipped items carry no media; drop them early.
         return [s for s in items if getattr(s, "media", None)]
     except Exception as e:
