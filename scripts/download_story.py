@@ -128,8 +128,13 @@ async def fetch_stories(client, source):
             )
             return list(result.stories)
         result = await client(functions.stories.GetPeerStoriesRequest(peer=peer))
+        items = result.stories
+        # Depending on the telethon version this is either a plain list or a
+        # Stories container wrapping a vector.
+        if hasattr(items, "stories"):
+            items = items.stories
         # Deleted/skipped items carry no media; drop them early.
-        return [s for s in result.stories if getattr(s, "media", None)]
+        return [s for s in items if getattr(s, "media", None)]
     except Exception as e:
         send_message(f"❌ Story fetch failed for {source.label} (privacy/expired?): {e}")
         return []
