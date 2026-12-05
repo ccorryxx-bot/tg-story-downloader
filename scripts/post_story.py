@@ -71,7 +71,8 @@ def session_secret():
     UPLOADER_SESSION_MAIN, then the generic UPLOADER_TG_STRING_SESSION. The JSON
     map is the practical one for several accounts, since a label like
     "@nwaenwae_suh" is not a legal secret name and would otherwise need a
-    workflow edit per account.
+    workflow edit per account. A one-entry map is used for any label, so a
+    single account does not have to match its key to the label.
     """
     slug = label_slug(LABEL) if LABEL else ""
     raw = os.environ.get("UPLOADER_SESSIONS", "").strip()
@@ -81,11 +82,21 @@ def session_secret():
         except ValueError:
             print("[WARN] UPLOADER_SESSIONS is not valid JSON", flush=True)
             sessions = {}
-        for key in (LABEL, LABEL.lower(), slug, slug.lower()):
-            value = (sessions.get(key) or "").strip() if isinstance(sessions, dict) else ""
-            if value:
-                print(f"[INFO] using UPLOADER_SESSIONS[{key}]", flush=True)
-                return value
+        if isinstance(sessions, dict):
+            for key in (LABEL, LABEL.lower(), slug, slug.lower()):
+                value = (sessions.get(key) or "").strip()
+                if value:
+                    print(f"[INFO] using UPLOADER_SESSIONS[{key}]", flush=True)
+                    return value
+            single = [str(v).strip() for v in sessions.values() if str(v).strip()]
+            if len(single) == 1:
+                keys = ", ".join(sessions)
+                print(
+                    f"[WARN] UPLOADER_SESSIONS has one entry ({keys}) and no key "
+                    f"matches label {LABEL!r}; using it",
+                    flush=True,
+                )
+                return single[0]
     if slug and slug != "MAIN":
         key = f"UPLOADER_SESSION_{slug}"
         value = os.environ.get(key, "").strip()
@@ -102,6 +113,16 @@ def session_secret():
     return value
 
 
+def credential_sources():
+    """Human list of every place a session could have come from."""
+    slug = label_slug(LABEL) if LABEL else ""
+    seen = [f"UPLOADER_SESSIONS[{LABEL!r}]"]
+    if slug and slug != "MAIN":
+        seen.append(f"UPLOADER_SESSION_{slug}")
+    seen += ["UPLOADER_SESSION_MAIN", "UPLOADER_TG_STRING_SESSION"]
+    return seen
+
+
 async def main():
     if not POST_ID or not STORY_ID:
         fail("POST_ID / STORY_ID input missing")
@@ -112,7 +133,19 @@ async def main():
     api_hash = os.environ.get("UPLOADER_TG_API_HASH", "").strip()
     session = session_secret()
     if not (api_id and api_hash and session):
-        fail(f"uploader credentials missing for label {LABEL!r}")
+        missing = [
+            name
+            for name, value in (
+                ("UPLOADER_TG_API_ID", api_id),
+                ("UPLOADER_TG_API_HASH", api_hash),
+                ("session", session),
+            )
+            if not value
+        ]
+        fail(
+            f"uploader credentials missing for label {LABEL!r} "
+            f"(missing: {', '.join(missing)}; looked in {', '.join(credential_sources())})"
+        )
 
     # The media lives in R2; stream it down one file at a time. The extension
     # matters — without a video one Telegram treats the story as a document.
