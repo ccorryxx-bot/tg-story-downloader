@@ -9,8 +9,10 @@ Result is reported back to the Worker so the queue row leaves `posting`.
 """
 
 import os
+import re
 import sys
 import asyncio
+import json
 import requests
 from telethon.sync import TelegramClient
 from telethon.sessions import StringSession
@@ -58,10 +60,33 @@ def report(ok, error=None, tg_story_id=None):
         print(f"[WARN] result report failed: {e}", flush=True)
 
 
+def label_slug(label):
+    return re.sub(r"[^A-Za-z0-9]+", "_", label).strip("_").upper()
+
+
 def session_secret():
-    """Per-label secret first, generic uploader session as the fallback."""
-    if LABEL:
-        key = "UPLOADER_SESSION_" + LABEL.upper().replace(" ", "_").replace("-", "_")
+    """Resolve the session for this uploader label.
+
+    Order: UPLOADER_SESSIONS JSON map, then UPLOADER_SESSION_<SLUG>, then the
+    generic UPLOADER_TG_STRING_SESSION. The JSON map is the practical one for
+    several accounts, since a label like "@nwaenwae_suh" is not a legal secret
+    name and would otherwise need a workflow edit per account.
+    """
+    slug = label_slug(LABEL) if LABEL else ""
+    raw = os.environ.get("UPLOADER_SESSIONS", "").strip()
+    if raw and LABEL:
+        try:
+            sessions = json.loads(raw)
+        except ValueError:
+            print("[WARN] UPLOADER_SESSIONS is not valid JSON", flush=True)
+            sessions = {}
+        for key in (LABEL, LABEL.lower(), slug, slug.lower()):
+            value = (sessions.get(key) or "").strip() if isinstance(sessions, dict) else ""
+            if value:
+                print(f"[INFO] using UPLOADER_SESSIONS[{key}]", flush=True)
+                return value
+    if slug:
+        key = f"UPLOADER_SESSION_{slug}"
         value = os.environ.get(key, "").strip()
         if value:
             print(f"[INFO] using {key}", flush=True)

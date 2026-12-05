@@ -52,10 +52,15 @@ Telegram send stays the delivery path.
   posting (keep them separate from `TG_API_*` so the downloader throwaway can
   never post)
 - `UPLOADER_TG_STRING_SESSION` — fallback session for every uploader
-- `UPLOADER_SESSION_<LABEL>` — one per uploader, label upper-cased with
-  spaces/dashes as underscores (`acct-alpha` → `UPLOADER_SESSION_ACCT_ALPHA`).
-  A per-label secret wins; the fallback only applies when it is absent. Add a
-  matching env line in `.github/workflows/post-story.yml` for each new label.
+- `UPLOADER_SESSIONS` — JSON map of label → StringSession, e.g.
+  `{"@nwaenwae_suh":"1BVts..."}`. Preferred with several accounts: no workflow
+  edit needed when adding one.
+- `UPLOADER_SESSION_<SLUG>` — single-account alternative, label slugified
+  (non-alphanumerics → `_`, upper-cased: `acct-alpha` → `UPLOADER_SESSION_ACCT_ALPHA`,
+  `@nwaenwae_suh` → `UPLOADER_SESSION_NWAENWAE_SUH`). Needs a matching env line
+  in `.github/workflows/post-story.yml`.
+Resolution order is `UPLOADER_SESSIONS` → `UPLOADER_SESSION_<SLUG>` → the
+fallback, so a missing key only breaks the labels it was meant to cover.
 
 **Cloudflare Worker secrets** (`wrangler secret put <name>`, from `worker/`):
 - `MASTER_BOT_TOKEN` — same bot token

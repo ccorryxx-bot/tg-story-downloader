@@ -47,7 +47,10 @@ jobs:
           UPLOADER_TG_API_ID: ${{ secrets.UPLOADER_TG_API_ID }}
           UPLOADER_TG_API_HASH: ${{ secrets.UPLOADER_TG_API_HASH }}
           UPLOADER_TG_STRING_SESSION: ${{ secrets.UPLOADER_TG_STRING_SESSION }}
-          # One session per uploader label. Add a line here per new account.
+          # JSON map of label -> StringSession, e.g. {"@nwaenwae_suh":"1BVts..."}.
+          # Preferred for several accounts: no workflow edit per new uploader.
+          UPLOADER_SESSIONS: ${{ secrets.UPLOADER_SESSIONS }}
+          # Single-account alternative, keyed by the slugified label.
           UPLOADER_SESSION_MAIN: ${{ secrets.UPLOADER_SESSION_MAIN }}
           MASTER_BOT_TOKEN: ${{ secrets.MASTER_BOT_TOKEN }}
           INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
