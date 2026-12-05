@@ -33,20 +33,27 @@ Telegram → worker/ (Cloudflare Worker, webhook)
               ▼
         GitHub Actions (workflow_dispatch, same repo)
               │  scripts/download_story.py — Telethon
-              ▼
-        sendVideo/sendPhoto straight back to chat_id
+              ├─▶ sendVideo/sendPhoto straight back to chat_id
+              └─▶ POST /api/ingest/source/:id — file lands in R2
 ```
+
+Downloads are stored in R2 as `<username>/<story_id>.<ext>` (lowercased)
+as well as sent to Telegram, so the dashboard queue has real thumbnails.
+A store failure is counted separately and never fails the run — the
+Telegram send stays the delivery path.
 
 ## Required secrets
 
 **GitHub repo secrets** (Settings → Secrets and variables → Actions):
 - `TG_API_ID`, `TG_API_HASH`, `TG_STRING_SESSION` — Telethon user session
 - `MASTER_BOT_TOKEN` — Telegram bot token
+- `INGEST_SECRET` — shared with the Worker; authenticates the R2 upload
 
 **Cloudflare Worker secrets** (`wrangler secret put <name>`, from `worker/`):
 - `MASTER_BOT_TOKEN` — same bot token
 - `GH_PAT` — GitHub PAT with `repo` + `workflow` scope
 - `GITHUB_REPO` — `ccorryxx-bot/tg-story-downloader`
+- `INGEST_SECRET` — same value as the repo secret above
 - `ADMIN_ID` — seed admin(s), comma-separated Telegram user ids
   (e.g. `111111111,222222222`). These can't be removed via
   `/removeadmin` — edit the secret directly to remove a seed admin.
@@ -69,6 +76,8 @@ about sources that keep failing, stalled posts and inactive uploaders.
 Routes:
 - `POST /tg/webhook` — Telegram bot webhook (`POST /` still works as an alias)
 - `/api/*` — JSON API, auth-gated
+- `POST /api/ingest/source/:id` — raw-body media upload from Actions
+  (`X-Ingest-Secret`, the only `/api` route outside the dashboard cookie)
 - `/media/:key` — R2 object stream, inline (thumbnails)
 - everything else — dashboard assets
 
