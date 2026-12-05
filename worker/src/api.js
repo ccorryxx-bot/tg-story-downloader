@@ -1,0 +1,563 @@
+// Dashboard JSON API. Every route is auth-gated by the caller (router).
+
+import { json, bad, notFound, pick, str, int, bool01, idFromParam, HHMM_RE, USERNAME_RE } from "./http.js";
+import { seedIfNeeded } from "./seed.js";
+import { dispatchDownload } from "./github.js";
+import { notifyAdmin } from "./bot.js";
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+async function one(db, sql, ...params) {
+  const row = await db.prepare(sql).bind(...params).first();
+  if (!row) throw notFound();
+  return row;
+}
+
+export async function handleApi(request, url, env) {
+  const db = env.DB;
+  const path = url.pathname.replace(/\/+$/, "") || "/api";
+  const method = request.method;
+
+  if (path === "/api/session") {
+    return json({ mode: env.AUTH_MODE || "open", dispatchEnabled: env.DISPATCH_ENABLED === "true" });
+  }
+
+  await seedIfNeeded(db);
+
+  if (path === "/api/stats") return stats(db);
+
+  const m = path.match(/^\/api\/(sources|pools|uploaders|schedules)(?:\/(\d+)(\/\w+)?)?$/);
+  if (m) {
+    const [, resource, rawId, sub] = m;
+    const routes = { sources: sourcesRoute, pools: poolsRoute, uploaders: uploadersRoute, schedules: schedulesRoute };
+
+    if (!rawId) {
+      if (method === "GET") return routes[resource](db, env);
+      if (method === "POST") return routes[resource](db, env, null, "post", request);
+      return methodNotAllowed(method);
+    }
+
+    const id = idFromParam(rawId);
+    if (sub) {
+      if (method !== "POST" && method !== "PUT") return methodNotAllowed(method);
+      if (resource === "sources" && sub === "/download") return sourceDownload(db, env, id);
+      return subRoute(db, env, request, resource, id, sub.slice(1));
+    }
+    if (method === "PATCH") return routes[resource](db, env, id, "patch", request);
+    if (method === "DELETE") return routes[resource](db, env, id, "delete");
+    if (method === "GET") return routes[resource](db, env, id, "get");
+    return methodNotAllowed(method);
+  }
+
+  if (path === "/api/posts") {
+    if (method === "GET") return posts(db, url);
+    return methodNotAllowed(method);
+  }
+
+  const pm = path.match(/^\/api\/posts\/(\d+)\/(post-now|retry|skip)$/);
+  if (pm) {
+    if (method !== "POST") return methodNotAllowed(method);
+    return postAction(db, env, idFromParam(pm[1]), pm[2]);
+  }
+
+  if (path === "/api/runs") {
+    if (method === "GET") return runs(db);
+    return methodNotAllowed(method);
+  }
+
+  throw notFound("Unknown API route");
+}
+
+function methodNotAllowed(method) {
+  return json({ error: `Method ${method} not allowed` }, 405);
+}
+
+// POST /api/sources/:id/download — pull this source's stories now.
+async function sourceDownload(db, env, id) {
+  const source = await one(db, "SELECT * FROM sources WHERE id = ?", id);
+  const result = await dispatchDownload(env, {
+    storyLink: `https://t.me/${source.telegram_username}`,
+    chatId: String(env.ADMIN_ID || "").trim(),
+    kind: "download-source",
+    refId: id,
+  });
+  const status = result.ok ? "dispatched" : result.queued ? "queued" : "failed";
+  await db.prepare("INSERT INTO runs (kind, ref_id, status, detail, started_at) VALUES ('download-source', ?, ?, ?, ?)")
+    .bind(id, status, result.detail, nowIso())
+    .run();
+  await db.prepare("UPDATE sources SET last_polled_at = ? WHERE id = ?").bind(nowIso(), id).run();
+  if (result.queued) {
+    await notifyAdmin(env, `⚪ Dashboard: download requested for @${source.telegram_username} (workflow dispatch is off).`);
+  }
+  return json({ ok: true, dispatch: result });
+}
+
+// ── uploader ↔ pool links ────────────────────────────────────────────
+
+// PUT /api/uploaders/:id/pools — replace the uploader's pool links.
+async function setUploaderPools(db, request, id) {
+  await one(db, "SELECT id FROM uploaders WHERE id = ?", id);
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    throw bad("Body must be JSON, e.g. {\"pools\":[1,2]} or {\"pools\":[{\"pool_id\":1,\"weight\":2}]}");
+  }
+  const raw = Array.isArray(body) ? body : body && body.pools;
+  if (!Array.isArray(raw)) throw bad("pools must be an array");
+  if (raw.length > 50) throw bad("too many pools (max 50)");
+
+  const links = [];
+  for (const entry of raw) {
+    const poolId = int(typeof entry === "object" && entry !== null ? entry.pool_id : entry, "pool_id", {
+      required: true,
+      min: 1,
+    });
+    const weight = typeof entry === "object" && entry !== null && entry.weight !== undefined
+      ? int(entry.weight, "weight", { min: 1, max: 100 })
+      : 1;
+    if (links.some((l) => l.poolId === poolId)) throw bad(`pool ${poolId} listed twice`);
+    await one(db, "SELECT id FROM pools WHERE id = ?", poolId);
+    links.push({ poolId, weight });
+  }
+
+  const statements = [db.prepare("DELETE FROM uploader_pools WHERE uploader_id = ?").bind(id)];
+  for (const link of links) {
+    statements.push(
+      db.prepare("INSERT INTO uploader_pools (uploader_id, pool_id, weight) VALUES (?, ?, ?)").bind(id, link.poolId, link.weight),
+    );
+  }
+  await db.batch(statements);
+
+  const rows = await db
+    .prepare(`SELECT up.pool_id, up.weight, p.name FROM uploader_pools up
+              JOIN pools p ON p.id = up.pool_id WHERE up.uploader_id = ? ORDER BY p.name`)
+    .bind(id)
+    .all();
+  return json({ ok: true, items: rows.results });
+}
+
+async function subRoute(db, env, request, resource, id, sub) {
+  if (resource === "uploaders" && sub === "pools") {
+    if (request.method !== "PUT") return methodNotAllowed(request.method);
+    return setUploaderPools(db, request, id);
+  }
+  throw notFound(`Unknown sub-route ${resource}/${id}/${sub}`);
+}
+
+// ── stats ────────────────────────────────────────────────────────────
+
+async function stats(db) {
+  const results = await db.batch([
+    db.prepare("SELECT COUNT(*) n FROM sources"),
+    db.prepare("SELECT COUNT(*) n FROM sources WHERE active = 1"),
+    db.prepare("SELECT COUNT(*) n FROM stories"),
+    db.prepare("SELECT COUNT(*) n FROM posts WHERE status = 'pending'"),
+    db.prepare("SELECT COUNT(*) n FROM posts WHERE status = 'failed'"),
+    db.prepare("SELECT COUNT(*) n FROM uploaders"),
+    db.prepare("SELECT COUNT(*) n FROM uploaders WHERE status = 'active'"),
+    db.prepare("SELECT COUNT(*) n FROM posts WHERE status = 'pending' AND datetime(scheduled_for) < datetime('now', '-30 minutes')"),
+    db.prepare("SELECT COUNT(*) n FROM uploaders WHERE status != 'active'"),
+    db.prepare("SELECT id, telegram_username, fail_streak FROM sources WHERE fail_streak >= 3 ORDER BY fail_streak DESC LIMIT 10"),
+    db.prepare("SELECT COUNT(*) n FROM runs WHERE datetime(started_at) >= datetime('now', '-1 day')"),
+  ]);
+
+  // workerd hands the batch results back as an array whose prototype is not
+  // Array.prototype (esbuild's __name shim clobbers it in dev), so index
+  // positionally and never rely on array helpers here in the router.
+  const count = (i) => (results[i] && results[i].results[0] ? results[i].results[0].n : 0);
+  const alerts = [];
+
+  const failing = (results[9] && results[9].results) || [];
+  for (const s of failing) {
+    alerts.push({ kind: "sources", message: `source @${s.telegram_username} failing (${s.fail_streak}x)` });
+  }
+  if (count(7) > 0) alerts.push({ kind: "queue", message: `${count(7)} post(s) stalled for over 30 minutes` });
+  if (count(8) > 0) alerts.push({ kind: "uploaders", message: `${count(8)} uploader(s) not active` });
+
+  return json({
+    counts: {
+      sources: count(0),
+      sourcesActive: count(1),
+      stories: count(2),
+      postsPending: count(3),
+      postsFailed: count(4),
+      uploaders: count(5),
+      uploadersActive: count(6),
+      runs24h: count(10),
+    },
+    alerts,
+  });
+}
+
+async function sourcesRoute(db, env, id, mode, request) {
+  if (!id && mode !== "post") {
+    const rows = await db
+      .prepare(`SELECT s.*, (SELECT COUNT(*) FROM stories st WHERE st.source_id = s.id) AS story_count
+                FROM sources s ORDER BY s.active DESC, s.telegram_username LIMIT 100`)
+      .all();
+    return json({ items: rows.results });
+  }
+
+  if (mode === "delete") {
+    await one(db, "SELECT id FROM sources WHERE id = ?", id);
+    await db.batch([
+      db.prepare("DELETE FROM stories WHERE source_id = ?").bind(id),
+      db.prepare("UPDATE pools SET source_id = NULL WHERE source_id = ?").bind(id),
+      db.prepare("DELETE FROM sources WHERE id = ?").bind(id),
+    ]);
+    return json({ ok: true });
+  }
+
+  if (mode === "get") return json(await one(db, "SELECT * FROM sources WHERE id = ?", id));
+
+  const body = await pick(request, mode, ["telegram_username", "peer_id", "active", "poll_minutes", "visibility"]);
+  const sets = [];
+  const vals = [];
+  if (body.telegram_username !== undefined) {
+    sets.push("telegram_username = ?");
+    vals.push(str(body.telegram_username, "telegram_username", { required: true, max: 32, pattern: USERNAME_RE }));
+  }
+  if (body.peer_id !== undefined && body.peer_id !== null && body.peer_id !== "") {
+    sets.push("peer_id = ?");
+    vals.push(int(body.peer_id, "peer_id"));
+  }
+  if (body.active !== undefined) {
+    sets.push("active = ?");
+    vals.push(bool01(body.active, "active"));
+  }
+  if (body.poll_minutes !== undefined) {
+    sets.push("poll_minutes = ?");
+    vals.push(int(body.poll_minutes, "poll_minutes", { min: 5, max: 1440 }));
+  }
+  if (body.visibility !== undefined) {
+    sets.push("visibility = ?");
+    vals.push(str(body.visibility, "visibility", { max: 40 }));
+  }
+
+  if (mode === "patch") {
+    await one(db, "SELECT id FROM sources WHERE id = ?", id);
+    await db.prepare(`UPDATE sources SET ${sets.join(", ")} WHERE id = ?`).bind(...vals, id).run();
+    return json(await db.prepare("SELECT * FROM sources WHERE id = ?").bind(id).first());
+  }
+
+  if (!sets.includes("telegram_username = ?")) throw bad("telegram_username is required");
+  try {
+    const res = await db
+      .prepare(`INSERT INTO sources (telegram_username, peer_id, active, poll_minutes, visibility, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)`)
+      .bind(
+        body.telegram_username.trim(),
+        body.peer_id ? Number(body.peer_id) : null,
+        body.active === undefined ? 1 : bool01(body.active, "active"),
+        body.poll_minutes ? Number(body.poll_minutes) : 30,
+        body.visibility || "public",
+        nowIso(),
+      )
+      .run();
+    return json(await db.prepare("SELECT * FROM sources WHERE id = ?").bind(res.meta.last_row_id).first(), 201);
+  } catch (e) {
+    if (String(e.message).includes("UNIQUE")) return bad("That username is already tracked");
+    throw e;
+  }
+}
+
+// ── pools ────────────────────────────────────────────────────────────
+
+async function poolsRoute(db, env, id, mode, request) {
+  if (!id && mode !== "post") {
+    const rows = await db
+      .prepare(`SELECT p.*, s.telegram_username,
+                       (SELECT COUNT(*) FROM uploader_pools up WHERE up.pool_id = p.id) AS uploader_count
+                FROM pools p LEFT JOIN sources s ON s.id = p.source_id
+                ORDER BY p.name LIMIT 100`)
+      .all();
+    return json({ items: rows.results });
+  }
+
+  if (mode === "delete") {
+    await one(db, "SELECT id FROM pools WHERE id = ?", id);
+    await db.batch([
+      db.prepare("DELETE FROM uploader_pools WHERE pool_id = ?").bind(id),
+      db.prepare("DELETE FROM pools WHERE id = ?").bind(id),
+    ]);
+    return json({ ok: true });
+  }
+
+  if (mode === "get") return json(await one(db, "SELECT * FROM pools WHERE id = ?", id));
+
+  const body = await pick(request, mode, ["name", "source_id"]);
+  const sets = [];
+  const vals = [];
+  if (body.name !== undefined) {
+    sets.push("name = ?");
+    vals.push(str(body.name, "name", { required: true, max: 60 }));
+  }
+  if (body.source_id !== undefined) {
+    const sid = body.source_id === null || body.source_id === "" ? null : int(body.source_id, "source_id");
+    sets.push("source_id = ?");
+    vals.push(sid);
+    if (sid) await one(db, "SELECT id FROM sources WHERE id = ?", sid);
+  }
+
+  if (mode === "patch") {
+    await one(db, "SELECT id FROM pools WHERE id = ?", id);
+    await db.prepare(`UPDATE pools SET ${sets.join(", ")} WHERE id = ?`).bind(...vals, id).run();
+    return json(await db.prepare("SELECT * FROM pools WHERE id = ?").bind(id).first());
+  }
+
+  if (!sets.includes("name = ?")) throw bad("name is required");
+  try {
+    const res = await db
+      .prepare("INSERT INTO pools (name, source_id, created_at) VALUES (?, ?, ?)")
+      .bind(body.name.trim(), body.source_id ? Number(body.source_id) : null, nowIso())
+      .run();
+    return json(await db.prepare("SELECT * FROM pools WHERE id = ?").bind(res.meta.last_row_id).first(), 201);
+  } catch (e) {
+    if (String(e.message).includes("UNIQUE")) return bad("That pool name is already used");
+    throw e;
+  }
+}
+
+// ── uploaders ────────────────────────────────────────────────────────
+
+const UPLOADER_STATUSES = ["active", "cooldown", "paused"];
+
+async function uploadersRoute(db, env, id, mode, request) {
+  if (!id && mode !== "post") {
+    const rows = await db
+      .prepare(`SELECT u.*,
+                       (SELECT group_concat(p.name, ', ') FROM uploader_pools up JOIN pools p ON p.id = up.pool_id WHERE up.uploader_id = u.id) AS pools
+                FROM uploaders u ORDER BY u.label LIMIT 100`)
+      .all();
+    return json({ items: rows.results });
+  }
+
+  if (mode === "delete") {
+    await one(db, "SELECT id FROM uploaders WHERE id = ?", id);
+    await db.batch([
+      db.prepare("DELETE FROM uploader_pools WHERE uploader_id = ?").bind(id),
+      db.prepare("DELETE FROM uploaders WHERE id = ?").bind(id),
+    ]);
+    return json({ ok: true });
+  }
+
+  if (mode === "get") return json(await one(db, "SELECT * FROM uploaders WHERE id = ?", id));
+
+  const body = await pick(request, mode, ["label", "tg_user_id", "status", "cooldown_days"]);
+  const sets = [];
+  const vals = [];
+  if (body.label !== undefined) {
+    sets.push("label = ?");
+    vals.push(str(body.label, "label", { required: true, max: 60 }));
+  }
+  if (body.tg_user_id !== undefined) {
+    sets.push("tg_user_id = ?");
+    vals.push(body.tg_user_id === null || body.tg_user_id === "" ? null : int(body.tg_user_id, "tg_user_id"));
+  }
+  if (body.status !== undefined) {
+    if (!UPLOADER_STATUSES.includes(body.status)) throw bad(`status must be one of: ${UPLOADER_STATUSES.join(", ")}`);
+    sets.push("status = ?");
+    vals.push(body.status);
+  }
+  if (body.cooldown_days !== undefined) {
+    sets.push("cooldown_days = ?");
+    vals.push(int(body.cooldown_days, "cooldown_days", { min: 0, max: 90 }));
+  }
+
+  if (mode === "patch") {
+    await one(db, "SELECT id FROM uploaders WHERE id = ?", id);
+    await db.prepare(`UPDATE uploaders SET ${sets.join(", ")} WHERE id = ?`).bind(...vals, id).run();
+    return json(await db.prepare("SELECT * FROM uploaders WHERE id = ?").bind(id).first());
+  }
+
+  if (!sets.includes("label = ?")) throw bad("label is required");
+  try {
+    const res = await db
+      .prepare("INSERT INTO uploaders (label, tg_user_id, status, cooldown_days, created_at) VALUES (?, ?, ?, ?, ?)")
+      .bind(
+        body.label.trim(),
+        body.tg_user_id ? Number(body.tg_user_id) : null,
+        body.status || "active",
+        body.cooldown_days === undefined ? 7 : Number(body.cooldown_days),
+        nowIso(),
+      )
+      .run();
+    return json(await db.prepare("SELECT * FROM uploaders WHERE id = ?").bind(res.meta.last_row_id).first(), 201);
+  } catch (e) {
+    if (String(e.message).includes("UNIQUE")) return bad("That label is already used");
+    throw e;
+  }
+}
+
+// ── schedules ────────────────────────────────────────────────────────
+
+async function schedulesRoute(db, env, id, mode, request) {
+  if (!id && mode !== "post") {
+    const rows = await db
+      .prepare(`SELECT sc.*, u.label AS uploader_label FROM schedules sc
+                LEFT JOIN uploaders u ON u.id = sc.uploader_id
+                ORDER BY sc.active DESC, sc.id LIMIT 100`)
+      .all();
+    return json({ items: rows.results.map(withTimes) });
+  }
+
+  if (mode === "delete") {
+    await one(db, "SELECT id FROM schedules WHERE id = ?", id);
+    await db.prepare("DELETE FROM schedules WHERE id = ?").bind(id).run();
+    return json({ ok: true });
+  }
+
+  if (mode === "get") return json(withTimes(await one(db, "SELECT * FROM schedules WHERE id = ?", id)));
+
+  const body = await pick(request, mode, ["uploader_id", "times", "tz", "posts_per_day", "jitter_seconds", "mode", "active"]);
+  const sets = [];
+  const vals = [];
+  if (body.uploader_id !== undefined) {
+    const uid = int(body.uploader_id, "uploader_id", { required: true });
+    await one(db, "SELECT id FROM uploaders WHERE id = ?", uid);
+    sets.push("uploader_id = ?");
+    vals.push(uid);
+  }
+  if (body.times !== undefined) {
+    const times = parseTimes(body.times);
+    sets.push("times_local_json = ?");
+    vals.push(JSON.stringify(times));
+    sets.push("posts_per_day = ?");
+    vals.push(times.length);
+  }
+  if (body.tz !== undefined) {
+    sets.push("tz = ?");
+    vals.push(str(body.tz, "tz", { required: true, max: 64 }));
+  }
+  if (body.posts_per_day !== undefined && body.times === undefined) {
+    sets.push("posts_per_day = ?");
+    vals.push(int(body.posts_per_day, "posts_per_day", { min: 1, max: 24 }));
+  }
+  if (body.jitter_seconds !== undefined) {
+    sets.push("jitter_seconds = ?");
+    vals.push(int(body.jitter_seconds, "jitter_seconds", { min: 0, max: 3600 }));
+  }
+  if (body.mode !== undefined) {
+    sets.push("mode = ?");
+    vals.push(oneOfMode(body.mode));
+  }
+  if (body.active !== undefined) {
+    sets.push("active = ?");
+    vals.push(bool01(body.active, "active"));
+  }
+
+  if (mode === "patch") {
+    await one(db, "SELECT id FROM schedules WHERE id = ?", id);
+    await db.prepare(`UPDATE schedules SET ${sets.join(", ")} WHERE id = ?`).bind(...vals, id).run();
+    return json(withTimes(await db.prepare("SELECT * FROM schedules WHERE id = ?").bind(id).first()));
+  }
+
+  if (!sets.includes("uploader_id = ?")) throw bad("uploader_id is required");
+  const res = await db
+    .prepare(`INSERT INTO schedules (uploader_id, times_local_json, tz, posts_per_day, jitter_seconds, mode, active)
+              VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .bind(
+      Number(body.uploader_id),
+      JSON.stringify(parseTimes(body.times ?? [])),
+      body.tz || "Asia/Yangon",
+      body.posts_per_day ? Number(body.posts_per_day) : (body.times || []).length || 2,
+      body.jitter_seconds === undefined ? 300 : Number(body.jitter_seconds),
+      body.mode ? oneOfMode(body.mode) : "approve",
+      body.active === undefined ? 1 : bool01(body.active, "active"),
+    )
+    .run();
+  return json(withTimes(await db.prepare("SELECT * FROM schedules WHERE id = ?").bind(res.meta.last_row_id).first()), 201);
+}
+
+function withTimes(row) {
+  let times = [];  try {
+    const parsed = JSON.parse(row.times_local_json || "[]");
+    if (Array.isArray(parsed)) times = parsed;
+  } catch { /* keep empty */ }
+  return { ...row, times };
+}
+
+function parseTimes(value) {
+  if (!Array.isArray(value)) throw bad("times must be an array of HH:MM strings");
+  const seen = new Set();
+  const times = [];
+  for (const t of value) {
+    if (typeof t !== "string" || !HHMM_RE.test(t)) throw bad(`Invalid time "${t}" — expected HH:MM`);
+    if (!seen.has(t)) {
+      seen.add(t);
+      times.push(t);
+    }
+  }
+  return times.sort();
+}
+
+function oneOfMode(value) {
+  if (value !== "auto" && value !== "approve") throw bad("mode must be auto or approve");
+  return value;
+}
+
+// ── posts / runs ─────────────────────────────────────────────────────
+
+const POST_STATUSES = ["pending", "approved", "posting", "posted", "failed", "skipped"];
+
+async function posts(db, url) {
+  const status = url.searchParams.get("status");
+  const base = `SELECT p.*, st.caption, st.media_type, st.thumb_key, st.r2_key, st.status AS story_status,
+                       u.label AS uploader_label, s.telegram_username
+                FROM posts p
+                LEFT JOIN stories st ON st.id = p.story_id
+                LEFT JOIN uploaders u ON u.id = p.uploader_id
+                LEFT JOIN sources s ON s.id = st.source_id`;
+  const rows = status
+    ? await (POST_STATUSES.includes(status)
+        ? db.prepare(`${base} WHERE p.status = ? ORDER BY p.scheduled_for LIMIT 100`).bind(status).all()
+        : Promise.resolve({ results: [] }))
+    : await db.prepare(`${base} ORDER BY p.scheduled_for DESC LIMIT 100`).all();
+  return json({ items: rows.results });
+}
+
+async function postAction(db, env, id, action) {
+  const post = await one(db, "SELECT * FROM posts WHERE id = ?", id);
+
+  if (action === "skip") {
+    await db.prepare("UPDATE posts SET status = 'skipped' WHERE id = ?").bind(id).run();
+    return json({ ok: true, status: "skipped" });
+  }
+
+  if (action === "retry") {
+    await db.prepare("UPDATE posts SET status = 'pending', error = NULL, scheduled_for = ? WHERE id = ?")
+      .bind(nowIso(), id).run();
+    return json({ ok: true, status: "pending" });
+  }
+
+  // post-now: mark approved, then dispatch if the workflow exists.
+  await db.prepare("UPDATE posts SET status = 'approved' WHERE id = ?").bind(id).run();
+  const story = await one(db, "SELECT s.telegram_username, st.story_id FROM stories st JOIN sources s ON s.id = st.source_id WHERE st.id = ?", post.story_id);
+  const result = await dispatchDownload(env, {
+    storyLink: `https://t.me/${story.telegram_username}/s/${story.story_id}`,
+    chatId: String(env.ADMIN_ID || "").trim(),
+    kind: "post-now",
+    refId: id,
+  });
+  if (env.DB) {
+    await env.DB.prepare("INSERT INTO runs (kind, ref_id, status, detail, started_at) VALUES ('post-now', ?, ?, ?, ?)")
+      .bind(id, result.ok ? "dispatched" : result.queued ? "queued" : "failed", result.detail, nowIso())
+      .run();
+  }
+  if (result.queued) {
+    await notifyAdmin(env, `⚪ Dashboard: post #${id} approved. Workflow dispatch is off — story link: ${"https://t.me/" + story.telegram_username + "/s/" + story.story_id}`);
+  }
+  return json({ ok: true, status: "approved", dispatch: result });
+}
+
+async function runs(db) {
+  const rows = await db
+    .prepare("SELECT * FROM runs ORDER BY datetime(started_at) DESC LIMIT 100")
+    .all();
+  return json({ items: rows.results });
+}
+
+export { one };
