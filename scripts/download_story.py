@@ -101,15 +101,33 @@ def send_photo(local_path, caption=""):
     return r.status_code == 200
 
 
+async def resolve_peer(client, source):
+    """Turn the source into an input entity Telethon can actually use.
+
+    A bare numeric id has no access_hash, so it only works once the session
+    has cached the peer — the username is therefore tried first and the id
+    kept as a fallback for handles that have since changed.
+    """
+    if source.username:
+        try:
+            return await client.get_input_entity(source.username)
+        except Exception as e:
+            print(f"[WARN] username resolve failed ({e}); trying peer id", flush=True)
+    if source.peer_id:
+        return await client.get_input_entity(source.peer)
+    raise ValueError(f"cannot resolve {source.label}")
+
+
 async def fetch_stories(client, source):
     """Resolve the story (or the whole active story set) for a source."""
     try:
+        peer = await resolve_peer(client, source)
         if source.single:
             result = await client(
-                functions.stories.GetStoriesByIDRequest(peer=source.peer, id=[source.story_id])
+                functions.stories.GetStoriesByIDRequest(peer=peer, id=[source.story_id])
             )
             return list(result.stories)
-        result = await client(functions.stories.GetPeerStoriesRequest(peer=source.peer))
+        result = await client(functions.stories.GetPeerStoriesRequest(peer=peer))
         # Deleted/skipped items carry no media; drop them early.
         return [s for s in result.stories if getattr(s, "media", None)]
     except Exception as e:
