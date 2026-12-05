@@ -1,9 +1,12 @@
 // Seed data — only inserted when settings.seed_done is absent, so
 // re-running migrations on a real DB never duplicates rows.
 
-const NOW = new Date().toISOString();
+// Module scope in workerd is evaluated before the isolate clock is set, so a
+// top-level `new Date()` yields the epoch. Everything below is computed lazily.
+const now = () => new Date().toISOString();
 const ago = (minutes) => new Date(Date.now() - minutes * 60000).toISOString();
 const ahead = (minutes) => new Date(Date.now() + minutes * 60000).toISOString();
+const agoDays = (days) => ago(days * 1440);
 
 export async function seedIfNeeded(db) {
   const done = await db
@@ -18,43 +21,43 @@ export async function seedIfNeeded(db) {
     db.prepare(
       `INSERT INTO sources (telegram_username, peer_id, active, poll_minutes, visibility, fail_streak, last_polled_at, created_at)
        VALUES (?, ?, 1, 15, 'public', 0, ?, ?)`,
-    ).bind("nightly_mood", 100200300, ago(4), NOW),
+    ).bind("nightly_mood", 100200300, ago(4), now()),
   );
   stmts.push(
     db.prepare(
       `INSERT INTO sources (telegram_username, peer_id, active, poll_minutes, visibility, fail_streak, last_polled_at, created_at)
        VALUES (?, ?, 1, 30, 'friend_list', 4, ?, ?)`,
-    ).bind("yangon_streets", 100200301, ago(300), ago(86400 * 3)),
+    ).bind("yangon_streets", 100200301, ago(300), agoDays(3)),
   );
   stmts.push(
     db.prepare(
       `INSERT INTO sources (telegram_username, peer_id, active, poll_minutes, visibility, fail_streak, last_polled_at, created_at)
        VALUES (?, ?, 0, 60, 'public', 0, NULL, ?)`,
-    ).bind("old_archive", 100200302, ago(86400 * 9)),
+    ).bind("old_archive", 100200302, agoDays(9)),
   );
 
   stmts.push(
     db.prepare(
       `INSERT INTO pools (name, source_id, created_at) VALUES (?, 1, ?)`,
-    ).bind("mood", NOW),
+    ).bind("mood", now()),
   );
   stmts.push(
     db.prepare(
       `INSERT INTO pools (name, source_id, created_at) VALUES (?, 2, ?)`,
-    ).bind("streets", NOW),
+    ).bind("streets", now()),
   );
 
   stmts.push(
     db.prepare(
       `INSERT INTO uploaders (label, tg_user_id, status, cooldown_days, created_at)
        VALUES (?, ?, 'active', 7, ?)`,
-    ).bind("acct-alpha", 900001001, NOW),
+    ).bind("acct-alpha", 900001001, now()),
   );
   stmts.push(
     db.prepare(
       `INSERT INTO uploaders (label, tg_user_id, status, cooldown_days, created_at)
        VALUES (?, ?, 'cooldown', 3, ?)`,
-    ).bind("acct-beta", 900001002, NOW),
+    ).bind("acct-beta", 900001002, now()),
   );
 
   stmts.push(
@@ -104,7 +107,7 @@ export async function seedIfNeeded(db) {
     db.prepare(
       `INSERT INTO posts (uploader_id, story_id, scheduled_for, status, attempts, created_at)
        VALUES (2, 9, ?, 'pending', 0, ?)`,
-    ).bind(ahead(90), NOW),
+    ).bind(ahead(90), now()),
   );
   stmts.push(
     db.prepare(
@@ -123,7 +126,7 @@ export async function seedIfNeeded(db) {
   );
 
   stmts.push(
-    db.prepare(`INSERT INTO settings (key, value) VALUES ('seed_done', ?)`).bind(NOW),
+    db.prepare(`INSERT INTO settings (key, value) VALUES ('seed_done', ?)`).bind(now()),
   );
 
   await db.batch(stmts);
