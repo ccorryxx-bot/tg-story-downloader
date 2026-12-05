@@ -34,8 +34,9 @@ run_worker_first = true
 # open | access | token — see src/auth.js. Switch to `access` once the
 # dashboard sits behind Cloudflare Access.
 AUTH_MODE = "open"
-# Off until the follow-up workflows exist; the API call then just logs.
-DISPATCH_ENABLED = "false"
+# On: `Download now` / `Post now` really dispatch download-story.yml.
+# Set to "false" to record runs without triggering Actions.
+DISPATCH_ENABLED = "true"
 
 # Set these via `wrangler secret put <name>` or the CF dashboard
 # (Worker → Settings → Variables and Secrets). Not stored in this repo:

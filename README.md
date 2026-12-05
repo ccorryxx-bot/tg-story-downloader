@@ -5,6 +5,16 @@ No S3/e2 storage, no presigned links, no second-repo chain — story videos
 are short, so the file goes straight from Telethon download to a Telegram
 `sendVideo`/`sendPhoto` call in one job.
 
+## Two ways to ask for a download
+| Input | Behaviour |
+| --- | --- |
+| `https://t.me/<username>/s/<id>` | one story |
+| `https://t.me/<username>` | all active stories, one message each |
+
+A numeric peer id (dashboard `peer_id`) is preferred over the username when
+`PEER_ID` is set — it survives handle changes and works for channels the
+session can't resolve by handle.
+
 ## Why Telethon (not Bot API)
 Telegram's Bot API cannot access story media at all — a forwarded story
 only exposes `{chat, id}`, no `file_id`. Downloading story content requires
@@ -46,37 +56,51 @@ Telegram → worker/ (Cloudflare Worker, webhook)
 - Every admin who requests a story gets replies in their own chat —
   `chat_id` is passed through per-request, not hardcoded.
 
-## Dashboard
-The Worker also serves an admin dashboard at `/` (static assets, same
-Worker). It is the primary control surface: sources, pools, uploaders,
-schedules, the post queue and recent runs. The bot stays as a thin ops
-channel.
+## Admin dashboard
+The same Worker serves a web dashboard (`worker/public/`) — bot commands are
+the fallback, the dashboard is the primary surface.
+It manages sources, pools, uploaders, schedules and the post queue, and warns
+about sources that keep failing, stalled posts and inactive uploaders.
 
-- API is `/api/*` (JSON), media is served from R2 at `/media/:key`. Both
-  are auth-gated; only `/tg/webhook` is exempt.
-- Auth mode comes from the `AUTH_MODE` var:
-  - `open` — no check (fine for the first deploy)
-  - `access` — Cloudflare Access; verifies `CF-Access-Jwt-Assertion`
-    against the team JWKS, requires `aud === ACCESS_AUD`, and allows only
-    emails listed in `DASH_ALLOWED_EMAILS` (comma-separated). Also set
-    `ACCESS_TEAM_DOMAIN` (e.g. `myteam.cloudflareaccess.com`).
-  - `token` — constant-time compare of the `x-dash-token` header or the
-    `dash_token` cookie against `DASH_DEV_TOKEN`. Visit `/api/login` to
-    set the cookie.
-- Set `DISPATCH_ENABLED="true"` once `.github/workflows/download-story.yml`
-  exists; while it is `false` the UI still works but nothing is dispatched.
-- Storage is D1 (`DB`) for metadata and R2 (`MEDIA`) for files. Apply
-  migrations with `npx wrangler d1 migrations apply tg-story-downloader
-  --remote`, and seed data lands on first request.
+Routes:
+- `POST /tg/webhook` — Telegram bot webhook (`POST /` still works as an alias)
+- `/api/*` — JSON API, auth-gated
+- `/media/:key` — R2 object stream, inline (thumbnails)
+- everything else — dashboard assets
 
-## Deploy
+`DISPATCH_ENABLED` (var) gates the GitHub dispatch on `Download now` /
+`Post now`. It is `true`; set it to `false` to run the UI in record-only mode.
+
+### Auth modes (`AUTH_MODE` var in `wrangler.toml`)
+- `open` — no login, used by the first deploy
+- `access` — verify the `CF-Access-Jwt-Assertion` token against the team's
+  JWKS, require `aud === ACCESS_AUD` and an email in `DASH_ALLOWED_EMAILS`.
+  Put the Worker behind Cloudflare Access (Zero Trust → Access → Applications).
+- `token` — shared password checked against `DASH_DEV_TOKEN`, stored as a
+  cookie by the sign-in form
+
+`/tg/webhook` is exempt from auth so Telegram can still post updates.
+
+### Storage
+- D1 `tg-story-downloader` (`DB` binding) — metadata, `worker/migrations/`
+- R2 `tg-story-media` (`MEDIA` binding) — story media and thumbnails
+
+Apply migrations before first use:
 ```
 cd worker
-npx wrangler deploy
-npx wrangler d1 migrations apply tg-story-downloader --remote
+npx wrangler d1 migrations apply DB --remote
 ```
-Set the deployed Worker's webhook:
+
+## Deploy
+Create the D1 database and R2 bucket once, then paste their names/ids into
+`wrangler.toml`:
+```
+cd worker
+npx wrangler d1 create tg-story-downloader
+npx wrangler r2 bucket create tg-story-media
+npx wrangler deploy
+```
+Point the bot at the `/tg/webhook` path:
 ```
 https://api.telegram.org/bot<TOKEN>/setWebhook?url=<WORKER_URL>/tg/webhook
 ```
-`POST /` still works as a legacy webhook alias.

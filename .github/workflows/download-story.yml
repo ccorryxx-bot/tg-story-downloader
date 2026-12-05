@@ -4,11 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       story_link:
-        description: "Telegram story link (https://t.me/<username>/s/<id>)"
+        description: "https://t.me/<username>/s/<id> for one story, or https://t.me/<username> for all active stories"
         required: true
       chat_id:
         description: "Telegram chat id to send the result to"
         required: true
+      peer_id:
+        description: "Optional numeric peer id (preferred over the username when set)"
+        required: false
 
 jobs:
   download:
@@ -32,4 +35,5 @@ jobs:
           MASTER_BOT_TOKEN: ${{ secrets.MASTER_BOT_TOKEN }}
           STORY_LINK: ${{ github.event.inputs.story_link }}
           CHAT_ID: ${{ github.event.inputs.chat_id }}
+          PEER_ID: ${{ github.event.inputs.peer_id }}
         run: python scripts/download_story.py

@@ -82,6 +82,7 @@ async function sourceDownload(db, env, id) {
     chatId: String(env.ADMIN_ID || "").trim(),
     kind: "download-source",
     refId: id,
+    peerId: source.peer_id,
   });
   const status = result.ok ? "dispatched" : result.queued ? "queued" : "failed";
   await db.prepare("INSERT INTO runs (kind, ref_id, status, detail, started_at) VALUES ('download-source', ?, ?, ?, ?)")

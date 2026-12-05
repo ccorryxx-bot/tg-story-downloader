@@ -16,8 +16,37 @@ BOT_TOKEN       = os.environ.get("MASTER_BOT_TOKEN", "")
 # ── Workflow inputs ───────────────────────────────────────────────────────────
 STORY_LINK      = os.environ.get("STORY_LINK", "")
 CHAT_ID         = os.environ.get("CHAT_ID", "")
+PEER_ID         = os.environ.get("PEER_ID", "").strip()
 
-STORY_LINK_RE = re.compile(r"https?://t\.me/([a-zA-Z0-9_]+)/s/(\d+)", re.I)
+STORY_LINK_RE = re.compile(r"https?://t\.me/([a-zA-Z0-9_]+)(?:/s/(\d+))?", re.I)
+
+
+class Source:
+    """One story to pull: a peer plus an optional single story id."""
+
+    def __init__(self, username, story_id, peer_id=None):
+        self.username = username
+        self.story_id = story_id
+        self.peer_id = peer_id
+
+    @property
+    def peer(self):
+        # A numeric peer id survives username changes and works for
+        # channels whose handle the session can't resolve.
+        if self.peer_id:
+            try:
+                return int(self.peer_id)
+            except ValueError:
+                pass
+        return self.username
+
+    @property
+    def label(self):
+        return f"@{self.username}" + (f"/{self.story_id}" if self.story_id else "")
+
+    @property
+    def single(self):
+        return self.story_id is not None
 
 
 def send_message(text):
@@ -56,15 +85,60 @@ def send_photo(local_path, caption=""):
     return r.status_code == 200
 
 
+async def fetch_stories(client, source):
+    """Resolve the story (or the whole active story set) for a source."""
+    try:
+        if source.single:
+            result = await client(
+                functions.stories.GetStoriesByIDRequest(peer=source.peer, id=[source.story_id])
+            )
+            return list(result.stories)
+        result = await client(functions.stories.GetStoriesRequest(peer=source.peer))
+        return list(result.stories)
+    except Exception as e:
+        send_message(f"❌ Story fetch failed for {source.label} (privacy/expired?): {e}")
+        return []
+
+
+async def send_story(client, story, label):
+    """Download one story, send it back, and return True on success."""
+    if not story.media:
+        return False
+
+    local_path = f"/tmp/story_{story.id}"
+    await client.download_media(story.media, file=local_path)
+
+    # Figure out which file got written (Telethon appends the right extension)
+    import glob
+    matches = glob.glob(local_path + "*")
+    if not matches:
+        send_message(f"❌ Download failed for {label}/{story.id} — no file written")
+        return False
+    file_path = matches[0]
+
+    is_video = file_path.lower().endswith((".mp4", ".mov", ".webm"))
+    ok = send_video(file_path, caption=f"{label} story") if is_video \
+        else send_photo(file_path, caption=f"{label} story")
+
+    os.remove(file_path)
+
+    if not ok:
+        send_message(f"❌ Send back to Telegram failed for {label}/{story.id}")
+    return ok
+
+
 async def main():
-    match = STORY_LINK_RE.search(STORY_LINK)
-    if not match:
-        send_message(f"❌ Invalid story link: {STORY_LINK}")
+    link_match = STORY_LINK_RE.search(STORY_LINK)
+    if not link_match:
+        send_message(f"❌ Invalid story link or username: {STORY_LINK}")
         sys.exit(1)
 
-    username, story_id = match.group(1), int(match.group(2))
+    story_id = link_match.group(2)
+    source = Source(link_match.group(1), int(story_id) if story_id else None, PEER_ID)
 
-    send_message(f"📡 Session connecting — @{username}/{story_id}...")
+    send_message(f"📡 Session connecting — {source.label}...")
+    if not source.single:
+        send_message("📚 No story id in the link — pulling every active story")
     client = TelegramClient(
         StringSession(STRING_SESSION), API_ID, API_HASH,
         connection_retries=None, request_retries=5,
@@ -74,51 +148,27 @@ async def main():
         send_message("❌ Session not authorized — TG_STRING_SESSION check ပါ")
         sys.exit(1)
 
-    try:
-        result = await client(
-            functions.stories.GetStoriesByIDRequest(peer=username, id=[story_id])
-        )
-    except Exception as e:
-        send_message(f"❌ Story fetch failed (privacy/expired?): {e}")
+    stories = await fetch_stories(client, source)
+    if not stories:
+        send_message(f"❌ No story found for {source.label} — expired, private, or empty")
         await client.disconnect()
         sys.exit(1)
 
-    if not result.stories:
-        send_message("❌ Story not found — expired or private (friend-list only)")
-        await client.disconnect()
-        sys.exit(1)
-
-    story = result.stories[0]
-    if not story.media:
-        send_message("❌ Story has no downloadable media")
-        await client.disconnect()
-        sys.exit(1)
-
-    local_path = f"/tmp/story_{story_id}"
-    send_message("📥 Downloading story media...")
-    await client.download_media(story.media, file=local_path)
+    send_message(f"📥 Downloading {len(stories)} story item(s)...")
+    sent = 0
+    for story in stories:
+        try:
+            if await send_story(client, story, f"@{source.username}"):
+                sent += 1
+        except Exception as e:
+            send_message(f"❌ Story @{source.username}/{story.id} failed: {e}")
     await client.disconnect()
 
-    # Figure out which file got written (Telethon appends the right extension)
-    import glob
-    matches = glob.glob(local_path + "*")
-    if not matches:
-        send_message("❌ Download failed — no file written")
+    if not sent:
+        send_message("❌ Nothing could be downloaded")
         sys.exit(1)
-    file_path = matches[0]
 
-    send_message("☁️ Sending back to Telegram...")
-    is_video = file_path.lower().endswith((".mp4", ".mov", ".webm"))
-    ok = send_video(file_path, caption=f"@{username} story") if is_video \
-        else send_photo(file_path, caption=f"@{username} story")
-
-    os.remove(file_path)
-
-    if ok:
-        send_message("✅ Done!")
-    else:
-        send_message("❌ Send back to Telegram failed")
-        sys.exit(1)
+    send_message(f"✅ Done — {sent}/{len(stories)} sent")
 
 
 if __name__ == "__main__":

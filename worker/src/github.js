@@ -4,7 +4,7 @@
 
 const WORKFLOW_FILE = "download-story.yml";
 
-export async function dispatchDownload(env, { storyLink, chatId, kind, refId }) {
+export async function dispatchDownload(env, { storyLink, chatId, kind, refId, peerId }) {
   if (env.DISPATCH_ENABLED !== "true") {
     return {
       ok: false,
@@ -15,6 +15,9 @@ export async function dispatchDownload(env, { storyLink, chatId, kind, refId }) 
   if (!env.GH_PAT || !env.GITHUB_REPO) {
     return { ok: false, detail: "GH_PAT / GITHUB_REPO secret missing" };
   }
+
+  const inputs = { story_link: storyLink, chat_id: chatId };
+  if (peerId) inputs.peer_id = String(peerId);
 
   const url = `https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/${WORKFLOW_FILE}/dispatches`;
   let res;
@@ -27,7 +30,7 @@ export async function dispatchDownload(env, { storyLink, chatId, kind, refId }) 
         "User-Agent": "tg-story-downloader-worker",
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ ref: "main", inputs: { story_link: storyLink, chat_id: chatId } }),
+      body: JSON.stringify({ ref: "main", inputs }),
     });
   } catch (e) {
     return { ok: false, detail: `GitHub unreachable: ${e.message}` };
