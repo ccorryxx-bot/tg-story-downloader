@@ -119,6 +119,11 @@ cd worker
 npx wrangler d1 migrations apply DB --remote
 ```
 
+A first boot seeds demo sources/uploaders/posts so the dashboard is not empty.
+The seeded stories have `r2_key`s but no objects yet, so their queue thumbs
+404 and a Post now on them fails at the media fetch until a real
+`Download now` has stored files under the matching keys.
+
 ## Deploy
 Create the D1 database and R2 bucket once, then paste their names/ids into
 `wrangler.toml`:
