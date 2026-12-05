@@ -74,17 +74,20 @@ export async function seedIfNeeded(db) {
     ).bind(JSON.stringify(["09:30", "20:00"]), ahead(120)),
   );
 
-  // ~12 stories spread over the two active sources.
+  // ~12 stories spread over the two active sources. Keys follow the real
+  // ingest layout (`<username>/<story_id>.<ext>`) so the shape matches what a
+  // download writes — only the bytes themselves are missing until one runs.
   const kinds = [
     ["video", 1080, 1920, 12.4, 2_400_000],
     ["photo", 1080, 1920, null, 380_000],
     ["video", 1080, 1920, 7.1, 1_300_000],
   ];
+  const handles = { 1: "nightly_mood", 2: "yangon_streets" };
   for (let i = 0; i < 12; i++) {
     const sourceId = i < 8 ? 1 : 2;
     const [mediaType, w, h, dur, size] = kinds[i % kinds.length];
     const storyId = 1000 + i;
-    const r2Key = `stories/${sourceId}/${storyId}.${mediaType === "video" ? "mp4" : "jpg"}`;
+    const r2Key = `${handles[sourceId]}/${storyId}.${mediaType === "video" ? "mp4" : "jpg"}`;
     stmts.push(
       db.prepare(
         `INSERT INTO stories (source_id, story_id, media_type, r2_key, width, height, duration, size_bytes, caption, captured_at, expires_at, status)
