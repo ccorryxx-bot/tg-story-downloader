@@ -13,10 +13,16 @@ on:
         description: "Optional numeric peer id (preferred over the username when set)"
         required: false
 
+# The downloader session is single-use, so runs must not overlap.
+concurrency:
+  group: downloader
+  cancel-in-progress: false
+
 jobs:
   download:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # A whole active story set can be dozens of files; one story needs ~1 min.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
