@@ -3,6 +3,7 @@ import re
 import sys
 import asyncio
 import requests
+from concurrent.futures import ThreadPoolExecutor
 from telethon.sync import TelegramClient
 from telethon.sessions import StringSession
 from telethon import functions, types, utils
@@ -231,10 +232,19 @@ def ingest_ready():
     return bool(INGEST_URL and INGEST_SECRET and SOURCE_ID)
 
 
+def store_and_cleanup(story, file_path, is_video):
+    """Store one file, then always drop the local copy. Never raises."""
+    try:
+        return store_file(story, file_path, is_video)
+    finally:
+        try:
+            os.remove(file_path)
+        except OSError:
+            pass
+
+
 def store_file(story, file_path, is_video):
     """Push one finished file to the Worker so it lands in R2. Never raises."""
-    if not ingest_ready():
-        return False
     params = {
         "story_id": story.id,
         "media_type": "video" if is_video else "photo",
@@ -294,21 +304,30 @@ async def main():
     sent = 0
     stored = 0
     attempted = len(stories)
-    for index, story in enumerate(stories, 1):
+    # Uploads run off the event loop, a few at a time: the Telegram sends stay
+    # in order but the run no longer pays one full round trip per file.
+    pool = ThreadPoolExecutor(max_workers=4) if ingest_ready() else None
+    pending = []
+    for story in stories:
         try:
             ok, file_path, is_video = await send_story(client, story, f"@{source.username}")
             if ok:
                 sent += 1
-                if file_path:
-                    # A store miss must not fail the run — Telegram already has
-                    # the file, only the R2 copy is affected.
-                    if store_file(story, file_path, is_video):
-                        stored += 1
-                        print(f"[INFO] stored {stored}/{index}", flush=True)
-            if file_path:
+            if not file_path:
+                continue
+            if pool:
+                # Store even when the send failed — R2 is the archive, and a
+                # store miss must not fail the run.
+                pending.append(pool.submit(store_and_cleanup, story, file_path, is_video))
+            else:
                 os.remove(file_path)
         except Exception as e:
             send_message(f"❌ Story @{source.username}/{story.id} failed: {e}")
+    for future in pending:
+        if future.result():
+            stored += 1
+    if pool:
+        pool.shutdown()
     await client.disconnect()
 
     if not sent:
