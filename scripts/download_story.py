@@ -141,12 +141,15 @@ async def fetch_stories(client, source):
         try:
             me = await client.get_me()
             print(f"[INFO] session account: id={getattr(me,'id',None)} @{getattr(me,'username',None)}", flush=True)
+            print(f"[DIAG] peer={type(peer).__name__} hash={getattr(peer,'access_hash',None)}", flush=True)
             glob = await client(functions.stories.GetAllStoriesRequest(hidden=True))
+            print(f"[DIAG] global={glob!r}"[:400], flush=True)
             print(f"[INFO] global peer_stories={len(glob.peer_stories or [])}", flush=True)
         except Exception as e:
             print(f"[WARN] account probe failed: {e}", flush=True)
         try:
             live = await client(functions.stories.GetPeerStoriesRequest(peer=peer))
+            print(f"[DIAG] live={live!r}"[:600], flush=True)
             items = live.stories
             if hasattr(items, "stories"):  # Stories container in some versions
                 items = items.stories
