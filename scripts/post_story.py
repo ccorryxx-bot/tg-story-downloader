@@ -1,0 +1,150 @@
+"""Post one stored story from R2 as a story, using an uploader account.
+
+The uploader session is picked by label: `UPLOADER_SESSION_<LABEL>` (upper
+cased), falling back to `UPLOADER_TG_STRING_SESSION`. That keeps uploader and
+downloader accounts separate — the downloader throwaway in
+`TG_STRING_SESSION` is never used to post.
+
+Result is reported back to the Worker so the queue row leaves `posting`.
+"""
+
+import os
+import sys
+import asyncio
+import requests
+from telethon.sync import TelegramClient
+from telethon.sessions import StringSession
+from telethon import functions, types
+
+
+POST_ID      = os.environ.get("POST_ID", "").strip()
+STORY_ID     = os.environ.get("STORY_ID", "").strip()
+LABEL        = os.environ.get("LABEL", "").strip()
+MEDIA_TYPE   = os.environ.get("MEDIA_TYPE", "photo").strip()
+INGEST_URL   = os.environ.get("INGEST_URL", "").rstrip("/")
+INGEST_SECRET = os.environ.get("INGEST_SECRET", "")
+
+BOT_TOKEN    = os.environ.get("MASTER_BOT_TOKEN", "")
+CHAT_ID      = os.environ.get("CHAT_ID", "")
+
+
+def fail(message):
+    """Report a failure to the Worker, to Telegram, and exit non-zero."""
+    print(f"❌ {message}", flush=True)
+    report(False, error=message)
+    if BOT_TOKEN and CHAT_ID:
+        try:
+            requests.post(
+                f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+                json={"chat_id": CHAT_ID, "text": f"❌ Post #{POST_ID} failed: {message}"},
+                timeout=10,
+            )
+        except Exception as e:
+            print(f"[WARN] notify failed: {e}", flush=True)
+    sys.exit(1)
+
+
+def report(ok, error=None, tg_story_id=None):
+    if not (INGEST_URL and INGEST_SECRET and POST_ID):
+        return
+    try:
+        requests.post(
+            f"{INGEST_URL}/api/ingest/post/{POST_ID}",
+            json={"ok": ok, "error": error, "tg_story_id": tg_story_id},
+            headers={"x-ingest-secret": INGEST_SECRET},
+            timeout=15,
+        )
+    except Exception as e:
+        print(f"[WARN] result report failed: {e}", flush=True)
+
+
+def session_secret():
+    """Per-label secret first, generic uploader session as the fallback."""
+    if LABEL:
+        key = "UPLOADER_SESSION_" + LABEL.upper().replace(" ", "_").replace("-", "_")
+        value = os.environ.get(key, "").strip()
+        if value:
+            print(f"[INFO] using {key}", flush=True)
+            return value
+    value = os.environ.get("UPLOADER_TG_STRING_SESSION", "").strip()
+    if value:
+        print("[INFO] using UPLOADER_TG_STRING_SESSION", flush=True)
+    return value
+
+
+async def main():
+    if not POST_ID or not STORY_ID:
+        fail("POST_ID / STORY_ID input missing")
+    if not (INGEST_URL and INGEST_SECRET):
+        fail("INGEST_URL / INGEST_SECRET not configured")
+
+    api_id = os.environ.get("UPLOADER_TG_API_ID", "").strip()
+    api_hash = os.environ.get("UPLOADER_TG_API_HASH", "").strip()
+    session = session_secret()
+    if not (api_id and api_hash and session):
+        fail(f"uploader credentials missing for label {LABEL!r}")
+
+    # The media lives in R2; stream it down one file at a time. The extension
+    # matters — without a video one Telegram treats the story as a document.
+    suffix = "mp4" if MEDIA_TYPE == "video" else "jpg"
+    local_path = f"/tmp/post_{STORY_ID}.{suffix}"
+    try:
+        with requests.get(
+            f"{INGEST_URL}/api/ingest/story/{STORY_ID}",
+            headers={"x-ingest-secret": INGEST_SECRET},
+            stream=True,
+            timeout=120,
+        ) as r:
+            if r.status_code != 200:
+                fail(f"media fetch HTTP {r.status_code}")
+            with open(local_path, "wb") as out:
+                for chunk in r.iter_content(1024 * 256):
+                    out.write(chunk)
+    except Exception as e:
+        fail(f"media fetch failed: {e}")
+
+    client = TelegramClient(
+        StringSession(session), int(api_id), api_hash,
+        connection_retries=None, request_retries=5,
+    )
+    await client.connect()
+    if not await client.is_user_authorized():
+        fail("uploader session not authorized — check the secret value")
+
+    # Public story. `InputPrivacyRuleAll` only exists in newer Telethon
+    # layers, so fall back to contacts rather than crash on an import-time name.
+    rule = getattr(types, "InputPrivacyRuleAll", None) or types.InputPrivacyRuleContacts
+
+    try:
+        uploaded = await client.upload_file(local_path)
+        result = await client(
+            functions.stories.SendStoryRequest(
+                peer=types.InputPeerSelf(),
+                media=uploaded,
+                privacy_rules=[rule()],
+                caption="",
+                period=86400,
+            )
+        )
+    except Exception as e:
+        await client.disconnect()
+        os.path.exists(local_path) and os.remove(local_path)
+        fail(f"SendStory failed: {e}")
+
+    await client.disconnect()
+    os.path.exists(local_path) and os.remove(local_path)
+
+    tg_story_id = getattr(result, "id", None)
+    print(f"✅ Post #{POST_ID} posted as story {tg_story_id}", flush=True)
+    report(True, tg_story_id=tg_story_id)
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except SystemExit:
+        raise
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        fail(str(e))

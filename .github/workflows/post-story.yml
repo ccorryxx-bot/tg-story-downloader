@@ -1,0 +1,60 @@
+name: Post Story
+
+on:
+  workflow_dispatch:
+    inputs:
+      post_id:
+        description: "posts.id — the queue row to post"
+        required: true
+      story_id:
+        description: "stories.id — media is streamed from that R2 object"
+        required: true
+      label:
+        description: "uploaders.label — picks UPLOADER_SESSION_<LABEL>"
+        required: true
+      media_type:
+        description: "video | photo"
+        required: false
+        default: "photo"
+      chat_id:
+        description: "admin chat id to notify on failure"
+        required: false
+        default: ""
+
+# Uploaders post one at a time so a rate limit can't cascade across accounts.
+concurrency:
+  group: uploader
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install telethon requests
+
+      - name: Post story
+        env:
+          # Uploader app credentials are kept separate from the downloader
+          # session in TG_API_ID / TG_API_HASH / TG_STRING_SESSION.
+          UPLOADER_TG_API_ID: ${{ secrets.UPLOADER_TG_API_ID }}
+          UPLOADER_TG_API_HASH: ${{ secrets.UPLOADER_TG_API_HASH }}
+          UPLOADER_TG_STRING_SESSION: ${{ secrets.UPLOADER_TG_STRING_SESSION }}
+          # One session per uploader label. Add a line here per new account.
+          UPLOADER_SESSION_MAIN: ${{ secrets.UPLOADER_SESSION_MAIN }}
+          MASTER_BOT_TOKEN: ${{ secrets.MASTER_BOT_TOKEN }}
+          INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
+          INGEST_URL: https://tg-story-downloader.ccorryxx.workers.dev
+          POST_ID: ${{ github.event.inputs.post_id }}
+          STORY_ID: ${{ github.event.inputs.story_id }}
+          LABEL: ${{ github.event.inputs.label }}
+          MEDIA_TYPE: ${{ github.event.inputs.media_type }}
+          CHAT_ID: ${{ github.event.inputs.chat_id }}
+        run: python scripts/post_story.py
