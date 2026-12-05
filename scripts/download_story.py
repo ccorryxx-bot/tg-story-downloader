@@ -105,13 +105,18 @@ async def resolve_peer(client, source):
     """Turn the source into an input entity Telethon can actually use.
 
     `get_input_entity("name")` only works for peers the session already
-    cached, so a fresh username needs a real network resolve first. A bare
-    numeric id has no access_hash and is kept as a last-resort fallback for
-    handles that have since changed.
+    cached, so a fresh handle must be resolved over the network. The raw
+    ResolveUsername call is used because Telethon's get_entity() gives up
+    with "No user has ... as username" even when the peer is a channel.
     """
     if source.username:
         try:
-            return utils.get_input_peer(await client.get_entity(source.username))
+            found = await client(
+                functions.contacts.ResolveUsernameRequest(username=source.username.lstrip("@"))
+            )
+            for entity in list(found.chats or []) + list(found.users or []):
+                return utils.get_input_peer(entity)
+            print("[WARN] resolve returned no entity", flush=True)
         except Exception as e:
             print(f"[WARN] username resolve failed ({e}); trying peer id", flush=True)
     if source.peer_id:
