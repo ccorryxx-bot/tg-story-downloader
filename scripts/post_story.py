@@ -178,7 +178,11 @@ async def main():
     await client.disconnect()
     os.path.exists(local_path) and os.remove(local_path)
 
-    tg_story_id = getattr(result, "id", None)
+    # SendStory returns Updates, not a story object — the id lives in UpdateStoryID.
+    tg_story_id = next(
+        (u.id for u in getattr(result, "updates", []) if isinstance(u, types.UpdateStoryID)),
+        getattr(result, "id", None),
+    )
     print(f"✅ Post #{POST_ID} posted as story {tg_story_id}", flush=True)
     report(True, tg_story_id=tg_story_id)
 
