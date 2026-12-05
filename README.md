@@ -46,12 +46,37 @@ Telegram → worker/ (Cloudflare Worker, webhook)
 - Every admin who requests a story gets replies in their own chat —
   `chat_id` is passed through per-request, not hardcoded.
 
+## Dashboard
+The Worker also serves an admin dashboard at `/` (static assets, same
+Worker). It is the primary control surface: sources, pools, uploaders,
+schedules, the post queue and recent runs. The bot stays as a thin ops
+channel.
+
+- API is `/api/*` (JSON), media is served from R2 at `/media/:key`. Both
+  are auth-gated; only `/tg/webhook` is exempt.
+- Auth mode comes from the `AUTH_MODE` var:
+  - `open` — no check (fine for the first deploy)
+  - `access` — Cloudflare Access; verifies `CF-Access-Jwt-Assertion`
+    against the team JWKS, requires `aud === ACCESS_AUD`, and allows only
+    emails listed in `DASH_ALLOWED_EMAILS` (comma-separated). Also set
+    `ACCESS_TEAM_DOMAIN` (e.g. `myteam.cloudflareaccess.com`).
+  - `token` — constant-time compare of the `x-dash-token` header or the
+    `dash_token` cookie against `DASH_DEV_TOKEN`. Visit `/api/login` to
+    set the cookie.
+- Set `DISPATCH_ENABLED="true"` once `.github/workflows/download-story.yml`
+  exists; while it is `false` the UI still works but nothing is dispatched.
+- Storage is D1 (`DB`) for metadata and R2 (`MEDIA`) for files. Apply
+  migrations with `npx wrangler d1 migrations apply tg-story-downloader
+  --remote`, and seed data lands on first request.
+
 ## Deploy
 ```
 cd worker
 npx wrangler deploy
+npx wrangler d1 migrations apply tg-story-downloader --remote
 ```
-Set the deployed Worker URL as the bot's webhook:
+Set the deployed Worker's webhook:
 ```
-https://api.telegram.org/bot<TOKEN>/setWebhook?url=<WORKER_URL>
+https://api.telegram.org/bot<TOKEN>/setWebhook?url=<WORKER_URL>/tg/webhook
 ```
+`POST /` still works as a legacy webhook alias.
