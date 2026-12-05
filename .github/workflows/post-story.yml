@@ -10,7 +10,7 @@ on:
         description: "stories.id — media is streamed from that R2 object"
         required: true
       label:
-        description: "uploaders.label — picks UPLOADER_SESSION_<LABEL>"
+        description: "uploaders.label — picks UPLOADER_SESSION_<LABEL> (else _MAIN)"
         required: true
       media_type:
         description: "video | photo"

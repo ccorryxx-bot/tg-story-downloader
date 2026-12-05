@@ -1,9 +1,9 @@
 """Post one stored story from R2 as a story, using an uploader account.
 
 The uploader session is picked by label: `UPLOADER_SESSION_<LABEL>` (upper
-cased), falling back to `UPLOADER_TG_STRING_SESSION`. That keeps uploader and
-downloader accounts separate — the downloader throwaway in
-`TG_STRING_SESSION` is never used to post.
+cased), then `UPLOADER_SESSION_MAIN` (one-account default, whatever the label),
+then `UPLOADER_TG_STRING_SESSION`. That keeps uploader and downloader accounts
+separate — the downloader throwaway in `TG_STRING_SESSION` is never used to post.
 
 Result is reported back to the Worker so the queue row leaves `posting`.
 """
@@ -67,10 +67,11 @@ def label_slug(label):
 def session_secret():
     """Resolve the session for this uploader label.
 
-    Order: UPLOADER_SESSIONS JSON map, then UPLOADER_SESSION_<SLUG>, then the
-    generic UPLOADER_TG_STRING_SESSION. The JSON map is the practical one for
-    several accounts, since a label like "@nwaenwae_suh" is not a legal secret
-    name and would otherwise need a workflow edit per account.
+    Order: UPLOADER_SESSIONS JSON map, then UPLOADER_SESSION_<SLUG>, then
+    UPLOADER_SESSION_MAIN, then the generic UPLOADER_TG_STRING_SESSION. The JSON
+    map is the practical one for several accounts, since a label like
+    "@nwaenwae_suh" is not a legal secret name and would otherwise need a
+    workflow edit per account.
     """
     slug = label_slug(LABEL) if LABEL else ""
     raw = os.environ.get("UPLOADER_SESSIONS", "").strip()
@@ -85,12 +86,16 @@ def session_secret():
             if value:
                 print(f"[INFO] using UPLOADER_SESSIONS[{key}]", flush=True)
                 return value
-    if slug:
+    if slug and slug != "MAIN":
         key = f"UPLOADER_SESSION_{slug}"
         value = os.environ.get(key, "").strip()
         if value:
             print(f"[INFO] using {key}", flush=True)
             return value
+    value = os.environ.get("UPLOADER_SESSION_MAIN", "").strip()
+    if value:
+        print("[INFO] using UPLOADER_SESSION_MAIN", flush=True)
+        return value
     value = os.environ.get("UPLOADER_TG_STRING_SESSION", "").strip()
     if value:
         print("[INFO] using UPLOADER_TG_STRING_SESSION", flush=True)
