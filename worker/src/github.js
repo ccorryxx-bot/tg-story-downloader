@@ -3,6 +3,32 @@
 // recorded and a "queued (dispatch disabled)" result comes back.
 
 const WORKFLOW_FILE = "download-story.yml";
+const POST_WORKFLOW_FILE = "post-story.yml";
+
+// Shared POST /workflows/<file>/dispatches. Both callers do their own
+// DISPATCH_ENABLED / secret checks first, so this stays a plain request.
+async function dispatch(env, workflowFile, inputs) {
+  const url = `https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/${workflowFile}/dispatches`;
+  let res;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `token ${env.GH_PAT}`,
+        Accept: "application/vnd.github+json",
+        "User-Agent": "tg-story-downloader-worker",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ ref: "main", inputs }),
+    });
+  } catch (e) {
+    return { ok: false, detail: `GitHub unreachable: ${e.message}` };
+  }
+
+  return res.status === 204
+    ? { ok: true, detail: `dispatched ${workflowFile}` }
+    : { ok: false, detail: `HTTP ${res.status} from GitHub` };
+}
 
 export async function dispatchDownload(env, { storyLink, chatId, kind, refId, peerId }) {
   if (env.DISPATCH_ENABLED !== "true") {
@@ -21,24 +47,28 @@ export async function dispatchDownload(env, { storyLink, chatId, kind, refId, pe
   // Lets the runner push downloaded files back to /api/ingest/source/<id>.
   if (kind === "download-source" && refId) inputs.source_id = String(refId);
 
-  const url = `https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/${WORKFLOW_FILE}/dispatches`;
-  let res;
-  try {
-    res = await fetch(url, {
-      method: "POST",
-      headers: {
-        Authorization: `token ${env.GH_PAT}`,
-        Accept: "application/vnd.github+json",
-        "User-Agent": "tg-story-downloader-worker",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ ref: "main", inputs }),
-    });
-  } catch (e) {
-    return { ok: false, detail: `GitHub unreachable: ${e.message}` };
+  return dispatch(env, WORKFLOW_FILE, inputs);
+}
+
+// Post one stored story from the uploader whose label matches the session
+// secret `UPLOADER_SESSION_<LABEL>` in the repo.
+export async function dispatchPost(env, { postId, storyId, label, mediaType, chatId }) {
+  if (env.DISPATCH_ENABLED !== "true") {
+    return {
+      ok: false,
+      queued: true,
+      detail: `dispatch disabled (post #${postId} approved, uploader ${label})`,
+    };
+  }
+  if (!env.GH_PAT || !env.GITHUB_REPO) {
+    return { ok: false, detail: "GH_PAT / GITHUB_REPO secret missing" };
   }
 
-  return res.status === 204
-    ? { ok: true, detail: `dispatched ${WORKFLOW_FILE}` }
-    : { ok: false, detail: `HTTP ${res.status} from GitHub` };
+  return dispatch(env, POST_WORKFLOW_FILE, {
+    post_id: String(postId),
+    story_id: String(storyId),
+    label,
+    media_type: mediaType || "photo",
+    chat_id: chatId || "",
+  });
 }

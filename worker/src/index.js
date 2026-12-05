@@ -21,9 +21,11 @@ export default {
     }
 
     // The Actions runner has no dashboard cookie — it authenticates with
-    // X-Ingest-Secret instead.
+    // X-Ingest-Secret instead. GET streams story media, POST reports back.
     if (url.pathname.startsWith("/api/ingest/")) {
-      if (request.method !== "POST") return json({ error: "method not allowed" }, 405);
+      if (request.method !== "POST" && request.method !== "GET") {
+        return json({ error: "method not allowed" }, 405);
+      }
       if (!ingestAuthed(request, env)) return json({ error: "unauthorized" }, 401);
       return guarded((req, e, u) => handleApi(req, u, e))(request, env, url);
     }

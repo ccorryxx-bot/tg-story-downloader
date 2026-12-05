@@ -2,7 +2,7 @@
 
 import { HttpError, json, bad, notFound, pick, str, int, oneOf, bool01, idFromParam, HHMM_RE, USERNAME_RE } from "./http.js";
 import { seedIfNeeded } from "./seed.js";
-import { dispatchDownload } from "./github.js";
+import { dispatchDownload, dispatchPost } from "./github.js";
 import { notifyAdmin } from "./bot.js";
 
 function nowIso() {
@@ -28,6 +28,19 @@ export async function handleApi(request, url, env) {
   if (ingest) {
     if (method !== "POST") return methodNotAllowed(method);
     return ingestStory(db, env, request, url, idFromParam(ingest[1]));
+  }
+
+  // The upload runner pulls the stored media and reports the outcome back.
+  const ingestStoryMatch = path.match(/^\/api\/ingest\/story\/(\d+)$/);
+  if (ingestStoryMatch) {
+    if (method !== "GET") return methodNotAllowed(method);
+    return ingestStoryMedia(env, idFromParam(ingestStoryMatch[1]));
+  }
+
+  const ingestPost = path.match(/^\/api\/ingest\/post\/(\d+)$/);
+  if (ingestPost) {
+    if (method !== "POST") return methodNotAllowed(method);
+    return ingestPostResult(db, env, request, idFromParam(ingestPost[1]));
   }
 
   await seedIfNeeded(db);
@@ -151,6 +164,61 @@ async function ingestStory(db, env, request, url, id) {
   await db.prepare("UPDATE sources SET last_polled_at = ? WHERE id = ?").bind(nowIso(), id).run();
 
   return json({ ok: true, key, size: stored });
+}
+
+// GET /api/ingest/story/:id — stream the stored media to the post runner.
+async function ingestStoryMedia(env, id) {
+  if (!env.MEDIA) throw new HttpError(500, "R2 not bound");
+  const story = await one(env.DB, "SELECT r2_key, media_type FROM stories WHERE id = ?", id);
+  if (!story) return notFound("story not found");
+  if (!story.r2_key) return notFound("story has no media");
+
+  // Local R2 rejects (rather than returning null) on a miss, so treat both
+  // as "missing" instead of letting a 500 escape.
+  let object = null;
+  try {
+    object = await env.MEDIA.get(story.r2_key);
+  } catch {
+    object = null;
+  }
+  if (!object) throw notFound("media object missing");
+
+  return new Response(object.body, {
+    headers: {
+      "content-type": object.httpMetadata?.contentType || "application/octet-stream",
+      "content-length": String(object.size),
+      "cache-control": "no-store",
+    },
+  });
+}
+
+// POST /api/ingest/post/:id — the runner reports the send result.
+async function ingestPostResult(db, env, request, id) {
+  const post = await one(db, "SELECT id, story_id FROM posts WHERE id = ?", id);
+  if (!post) return notFound("post not found");
+
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    return bad("invalid JSON body");
+  }
+  const ok = body.ok === true;
+  const error = str(body.error, "error", { max: 500 }) || null;
+  const tgStoryId = body.tg_story_id ? int(body.tg_story_id, "tg_story_id", { min: 1 }) : null;
+
+  await db
+    .prepare("UPDATE posts SET status = ?, error = ?, tg_story_id = ? WHERE id = ?")
+    .bind(ok ? "posted" : "failed", ok ? null : (error || "post failed"), tgStoryId, id)
+    .run();
+
+  if (ok) {
+    await db.prepare("UPDATE stories SET used_count = used_count + 1, last_used_at = ? WHERE id = ?")
+      .bind(nowIso(), post.story_id).run();
+  } else {
+    await notifyAdmin(env, `❌ Post #${id} failed: ${error || "unknown error"}`);
+  }
+  return json({ ok: true, status: ok ? "posted" : "failed" });
 }
 
 // ── uploader ↔ pool links ────────────────────────────────────────────
@@ -592,15 +660,33 @@ async function postAction(db, env, id, action) {
     return json({ ok: true, status: "pending" });
   }
 
-  // post-now: mark approved, then dispatch if the workflow exists.
-  await db.prepare("UPDATE posts SET status = 'approved' WHERE id = ?").bind(id).run();
-  const story = await one(db, "SELECT s.telegram_username, st.story_id FROM stories st JOIN sources s ON s.id = st.source_id WHERE st.id = ?", post.story_id);
-  const result = await dispatchDownload(env, {
-    storyLink: `https://t.me/${story.telegram_username}/s/${story.story_id}`,
+  // post-now: fetch the stored media, mark it posting, then dispatch.
+  const story = await one(
+    db,
+    `SELECT st.id, st.r2_key, st.caption, st.media_type, st.story_id, s.telegram_username
+       FROM stories st JOIN sources s ON s.id = st.source_id WHERE st.id = ?`,
+    post.story_id,
+  );
+  if (!story) return notFound("story not found");
+  if (!story.r2_key) return bad("story has no media in R2 — download its source first");
+
+  const uploader = await one(db, "SELECT id, label, tg_user_id FROM uploaders WHERE id = ?", post.uploader_id);
+  if (!uploader) return notFound("uploader not found");
+
+  await db.prepare("UPDATE posts SET status = 'posting', attempts = attempts + 1, error = NULL WHERE id = ?")
+    .bind(id).run();
+
+  const result = await dispatchPost(env, {
+    postId: id,
+    storyId: story.id,
+    label: uploader.label,
+    mediaType: story.media_type,
     chatId: String(env.ADMIN_ID || "").trim(),
-    kind: "post-now",
-    refId: id,
   });
+  if (!result.ok) {
+    await db.prepare("UPDATE posts SET status = ?, error = ? WHERE id = ?")
+      .bind(result.queued ? "approved" : "pending", result.detail, id).run();
+  }
   if (env.DB) {
     await env.DB.prepare("INSERT INTO runs (kind, ref_id, status, detail, started_at) VALUES ('post-now', ?, ?, ?, ?)")
       .bind(id, result.ok ? "dispatched" : result.queued ? "queued" : "failed", result.detail, nowIso())
@@ -609,7 +695,7 @@ async function postAction(db, env, id, action) {
   if (result.queued) {
     await notifyAdmin(env, `⚪ Dashboard: post #${id} approved. Workflow dispatch is off — story link: ${"https://t.me/" + story.telegram_username + "/s/" + story.story_id}`);
   }
-  return json({ ok: true, status: "approved", dispatch: result });
+  return json({ ok: true, status: result.ok ? "posting" : "approved", dispatch: result });
 }
 
 async function runs(db) {
