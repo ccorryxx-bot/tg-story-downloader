@@ -31,9 +31,10 @@ binding = "ASSETS"
 run_worker_first = true
 
 [vars]
-# open | access | token — see src/auth.js. Switch to `access` once the
+# open | access | token — see src/auth.js. `token` needs the DASH_DEV_TOKEN
+# secret (wrangler secret put DASH_DEV_TOKEN). Switch to `access` once the
 # dashboard sits behind Cloudflare Access.
-AUTH_MODE = "open"
+AUTH_MODE = "token"
 # On: `Download now` / `Post now` really dispatch download-story.yml.
 # Set to "false" to record runs without triggering Actions.
 DISPATCH_ENABLED = "true"
@@ -46,6 +47,7 @@ DISPATCH_ENABLED = "true"
 #   ADMIN_ID           — seed admin(s). Comma-separated for multiple,
 #                        e.g. "111111111,222222222". These can never be
 #                        removed via /removeadmin (edit the secret directly).
+#   DASH_DEV_TOKEN     — dashboard password (AUTH_MODE = "token")
 #   INGEST_SECRET      - shared secret the Actions runner sends on
 #                        POST /api/ingest/source/:id (mirror it as the repo
 #                        secret INGEST_SECRET).

@@ -64,6 +64,21 @@ function showBanner(kind, text) {
   setTimeout(() => node.remove(), 6000);
 }
 
+// Short Myanmar explainer shown under a label.
+function hint(text) {
+  return el("small", { class: "hint", text });
+}
+
+// Label + Myanmar hint (returned as an array; el() flattens kids).
+function lab(forId, text, mm) {
+  return [el("label", forId ? { for: forId, text } : { text }), hint(mm)];
+}
+
+// Page lede: English line + Myanmar line.
+function lede(en, mm) {
+  return el("p", { class: "lede" }, en, el("br"), el("span", { class: "mm", text: mm }));
+}
+
 function empty(text) {
   return el("p", { class: "empty", text });
 }
@@ -133,7 +148,7 @@ async function busy(button, fn) {
 const views = {};
 
 views.overview = async () => {
-  view.append(el("h1", { text: "Overview" }), el("p", { class: "lede", text: "What needs a human right now." }));
+  view.append(el("h1", { text: "Overview" }), lede("What needs a human right now.", "အခု လူက ဝင်ကြည့်ရမယ့် အရာတွေကို ဒီမှာ စုပြထားတယ်"));
   const holder = el("div", { class: "skeleton", text: "Loading stats…" });
   view.append(holder);
 
@@ -147,19 +162,19 @@ views.overview = async () => {
   holder.remove();
 
   const cards = [
-    ["Sources", data.counts.sources, `${data.counts.sourcesActive} active`],
-    ["Stories", data.counts.stories, "in library"],
-    ["Pending", data.counts.postsPending, "queued posts"],
-    ["Failed", data.counts.postsFailed, "posts"],
-    ["Uploaders", data.counts.uploaders, `${data.counts.uploadersActive} active`],
-    ["Runs (24h)", data.counts.runs24h, "downloads"],
+    ["Sources", data.counts.sources, `${data.counts.sourcesActive} active`, "စောင့်ကြည့်နေတဲ့ account"],
+    ["Stories", data.counts.stories, "in library", "ဆွဲထားပြီး စုစုပေါင်း"],
+    ["Pending", data.counts.postsPending, "queued posts", "တင်ဖို့ စောင့်နေ"],
+    ["Failed", data.counts.postsFailed, "posts", "မအောင်မြင်ခဲ့တာ"],
+    ["Uploaders", data.counts.uploaders, `${data.counts.uploadersActive} active`, "တင်မယ့် account"],
+    ["Runs (24h)", data.counts.runs24h, "downloads", "ဒီ ၂၄ နာရီ download"],
   ];
   view.append(
-    el("div", { class: "counts" }, cards.map(([label, value, hint]) =>
-      el("div", { class: "count" }, el("b", { text: String(value) }), el("small", { text: label }), el("small", { text: hint })))),
+    el("div", { class: "counts" }, cards.map(([label, value, note, mm]) =>
+      el("div", { class: "count" }, el("b", { text: String(value) }), el("small", { text: label }), el("small", { text: note }), el("small", { class: "hint", text: mm })))),
   );
 
-  view.append(el("h2", { text: "Alerts" }));
+  view.append(el("h2", { text: "Alerts" }), hint("သတိပေးချက်များ — လူက ဝင်ဖြေရှင်းရမယ့် ပြဿနာတွေ ဒီမှာပေါ်မယ်"));
   if (!data.alerts.length) {
     view.append(banner("good", "Nothing is on fire. Sources poll, the queue is moving, uploaders are active."));
   } else {
@@ -180,18 +195,18 @@ views.overview = async () => {
 views.sources = async () => {
   view.append(
     el("h1", { text: "Sources" }),
-    el("p", { class: "lede", text: "Telegram accounts whose stories get captured." }),
+    lede("Telegram accounts whose stories get captured.", "စောင့်ကြည့်ပြီး story ဆွဲယူမယ့် Telegram account တွေ။ Download now=ချက်ချင်းဆွဲ၊ Pause=ခဏရပ်၊ Delete=ဖျက်"),
   );
 
   const form = el("form", { class: "card" },
     el("div", { class: "row" },
-      el("div", { class: "field" }, el("label", { for: "src-user", text: "Username" }),
+      el("div", { class: "field" }, lab("src-user", "Username", "စောင့်ကြည့်မယ့် Telegram account နာမည် (@ မထည့်ရ)"),
         el("input", { id: "src-user", name: "telegram_username", placeholder: "channelname", required: true, autocomplete: "off" })),
-      el("div", { class: "field" }, el("label", { for: "src-peer", text: "Peer id (optional)" }),
+      el("div", { class: "field" }, lab("src-peer", "Peer id (optional)", "နံပါတ် ID (မဖြစ်မနေမလို)။ username ပြောင်းသွားလည်း ဆက်အလုပ်လုပ်တယ်"),
         el("input", { id: "src-peer", name: "peer_id", inputmode: "numeric", placeholder: "-1001234567890" })),
-      el("div", { class: "field" }, el("label", { for: "src-poll", text: "Poll (minutes)" }),
+      el("div", { class: "field" }, lab("src-poll", "Poll (minutes)", "story အသစ်ရှိမရှိ ဘယ်နှမိနစ်တစ်ခါ စစ်မလဲ (အနည်းဆုံး ၅)"),
         el("input", { id: "src-poll", name: "poll_minutes", type: "number", min: "5", max: "1440", value: "30" })),
-      el("div", { class: "field" }, el("label", { for: "src-vis", text: "Visibility" }),
+      el("div", { class: "field" }, lab("src-vis", "Visibility", "Story ကို ဘယ်သူမြင်နိုင်လဲ — public=လူတိုင်း၊ contacts=ဆက်သွယ်ထားသူ၊ close friends=နီးစပ်သူ"),
         el("select", { id: "src-vis", name: "visibility" },
           el("option", { value: "public", text: "public" }),
           el("option", { value: "contacts", text: "contacts" }),
@@ -264,7 +279,7 @@ function sourceCard(s) {
 }
 
 views.pools = async () => {
-  view.append(el("h1", { text: "Pools" }), el("p", { class: "lede", text: "Named story buckets a source feeds into." }));
+  view.append(el("h1", { text: "Pools" }), lede("Named story buckets a source feeds into.", "ဆွဲထားတဲ့ story တွေကို အုပ်စုခွဲထားတဲ့ ပုံးတွေ။ Source က pool ထဲကို story ထည့်ပေးတယ်"));
 
   let sources = [];
   try {
@@ -275,9 +290,9 @@ views.pools = async () => {
 
   const form = el("form", { class: "card" },
     el("div", { class: "row" },
-      el("div", { class: "field" }, el("label", { for: "pool-name", text: "Pool name" }),
+      el("div", { class: "field" }, lab("pool-name", "Pool name", "story အုပ်စုအမည် (ဥပမာ - funny, news)"),
         el("input", { id: "pool-name", name: "name", required: true, autocomplete: "off" })),
-      el("div", { class: "field" }, el("label", { for: "pool-src", text: "Source" }),
+      el("div", { class: "field" }, lab("pool-src", "Source", "ဒီ pool ထဲကို ဘယ် source က story တွေ ဝင်လာမလဲ"),
         el("select", { id: "pool-src", name: "source_id" },
           el("option", { value: "", text: "— any source —" }),
           sources.map((s) => el("option", { value: String(s.id), text: `@${s.telegram_username}` })))),
@@ -323,7 +338,7 @@ views.pools = async () => {
 };
 
 views.uploaders = async () => {
-  view.append(el("h1", { text: "Uploaders" }), el("p", { class: "lede", text: "Accounts that post stories out. Cooldown keeps a story from repeating too soon." }));
+  view.append(el("h1", { text: "Uploaders" }), lede("Accounts that post stories out. Cooldown keeps a story from repeating too soon.", "Story တင်မယ့် account တွေ။ Cooldown က story တစ်ခုကို မကြာခင် ပြန်မတင်အောင် တားတယ်"));
 
   let pools = [];
   try {
@@ -334,11 +349,11 @@ views.uploaders = async () => {
 
   const form = el("form", { class: "card" },
     el("div", { class: "row" },
-      el("div", { class: "field" }, el("label", { for: "up-label", text: "Label" }),
+      el("div", { class: "field" }, lab("up-label", "Label", "တင်မယ့် account ရဲ့ နာမည်။ GitHub secret ထဲက label နဲ့ တူရမယ်"),
         el("input", { id: "up-label", name: "label", required: true, autocomplete: "off" })),
-      el("div", { class: "field" }, el("label", { for: "up-tg", text: "Telegram user id (optional)" }),
+      el("div", { class: "field" }, lab("up-tg", "Telegram user id (optional)", "အဲဒီ account ရဲ့ နံပါတ် ID (မဖြစ်မနေမလို)"),
         el("input", { id: "up-tg", name: "tg_user_id", inputmode: "numeric" })),
-      el("div", { class: "field" }, el("label", { for: "up-cool", text: "Cooldown (days)" }),
+      el("div", { class: "field" }, lab("up-cool", "Cooldown (days)", "story တစ်ခုကို ပြန်မတင်ခင် ဘယ်နှရက် စောင့်မလဲ"),
         el("input", { id: "up-cool", name: "cooldown_days", type: "number", min: "0", max: "90", value: "7" })),
       el("button", { class: "primary", type: "submit", text: "Add uploader" }),
     ),
@@ -403,9 +418,9 @@ views.uploaders = async () => {
       busy(del, () => api(`/uploaders/${u.id}`, { method: "DELETE" }).then(render));
     });
 
-    card.append(el("div", { class: "row" }, el("div", { class: "field" }, el("label", { text: "Status" }), statusSel)));
+    card.append(el("div", { class: "row" }, el("div", { class: "field" }, lab(null, "Status", "active=တင်နေ · cooldown=ခဏနား · paused=ရပ်ထား"), statusSel)));
     if (pools.length) {
-      card.append(el("div", { class: "field" }, el("label", { text: "Pools (multi-select)" }), poolSel));
+      card.append(el("div", { class: "field" }, lab(null, "Pools (multi-select)", "ဒီ account က ဘယ် pool တွေကနေ ယူတင်မလဲ (တစ်ခုထက်ပိုရွေးလို့ရ)"), poolSel));
     }
     card.append(el("div", { class: "actions" }, savePools, del));
     return card;
@@ -413,7 +428,7 @@ views.uploaders = async () => {
 };
 
 views.schedule = async () => {
-  view.append(el("h1", { text: "Schedule" }), el("p", { class: "lede", text: "When each uploader posts, in their local timezone." }));
+  view.append(el("h1", { text: "Schedule" }), lede("When each uploader posts, in their local timezone.", "Account တစ်ခုချင်းစီ ဘယ်အချိန်တွေမှာ တင်မလဲ (သူ့ဒေသအချိန်နဲ့)"));
 
   let uploaders = [];
   try {
@@ -470,19 +485,19 @@ views.schedule = async () => {
 
   const form = el("form", { class: "card" },
     el("div", { class: "row" },
-      el("div", { class: "field" }, el("label", { for: "sch-up", text: "Uploader" }),
+      el("div", { class: "field" }, lab("sch-up", "Uploader", "ဘယ် account အတွက် ဇယားလဲ"),
         el("select", { id: "sch-up", name: "uploader_id", required: true },
           el("option", { value: "", text: "— pick an uploader —" }),
           uploaders.map((u) => el("option", { value: String(u.id), text: u.label })))),
-      el("div", { class: "field" }, el("label", { for: "sch-tz", text: "Timezone" }),
+      el("div", { class: "field" }, lab("sch-tz", "Timezone", "မြန်မာအချိန်ဆို Asia/Yangon အတိုင်းထားပါ"),
         el("input", { id: "sch-tz", name: "tz", value: "Asia/Yangon" })),
-      el("div", { class: "field" }, el("label", { for: "sch-jit", text: "Jitter (seconds)" }),
+      el("div", { class: "field" }, lab("sch-jit", "Jitter (seconds)", "သတ်မှတ်အချိန်ကို စက္ကန့်အနည်းငယ် ကျပန်းရွှေ့ပြီးတင် (လူတင်သလို ဖြစ်အောင်)"),
         el("input", { id: "sch-jit", name: "jitter_seconds", type: "number", min: "0", max: "3600", value: "300" })),
     ),
-    el("div", { class: "field" }, el("label", { text: "Times" }),
+    el("div", { class: "field" }, lab(null, "Times", "တစ်နေ့ ဘယ်အချိန်တွေမှာ တင်မလဲ — အချိန်ရွေးပြီး Add time နှိပ်ပါ"),
       el("div", { class: "row" }, timeInput, addTime),
       chips),
-    el("div", { class: "field" }, el("label", { text: "Mode" }), el("div", { class: "seg" }, modeAuto, modeApprove)),
+    el("div", { class: "field" }, lab(null, "Mode", "Auto=အလိုအလျောက်တင် · Approve first=မတင်ခင် ကိုယ်တိုင်အတည်ပြုမှ တင်"), el("div", { class: "seg" }, modeAuto, modeApprove)),
     el("div", { class: "actions" }, el("button", { class: "primary", type: "submit", text: "Create schedule" })),
   );
   form.addEventListener("submit", async (e) => {
@@ -549,7 +564,7 @@ views.schedule = async () => {
 };
 
 views.queue = async () => {
-  view.append(el("h1", { text: "Queue" }), el("p", { class: "lede", text: "Posts waiting on you. Post now, retry a failure, or skip it." }));
+  view.append(el("h1", { text: "Queue" }), lede("Posts waiting on you. Post now, retry a failure, or skip it.", "တင်ဖို့ စောင့်နေတဲ့ post တွေ။ Post now=ချက်ချင်းတင်၊ Retry=ပြန်စမ်း၊ Skip=ကျော်"));
 
   const statuses = ["pending", "approved", "posting", "posted", "failed", "skipped"];
   const seg = el("div", { class: "seg", role: "group", "aria-label": "Filter by status" });
@@ -561,7 +576,7 @@ views.queue = async () => {
     });
     seg.append(btn);
   }
-  view.append(el("div", { class: "filters" }, seg));
+  view.append(el("div", { class: "filters" }, seg), hint("pending=အတည်ပြုဖို့စောင့် · approved=အတည်ပြုပြီး · posting=တင်နေ · posted=တင်ပြီး · failed=မအောင်မြင် · skipped=ကျော်ထား"));
 
   let items;
   try {
@@ -605,7 +620,7 @@ views.queue = async () => {
 };
 
 views.runs = async () => {
-  view.append(el("h1", { text: "Runs" }), el("p", { class: "lede", text: "Latest download + post attempts." }));
+  view.append(el("h1", { text: "Runs" }), lede("Latest download + post attempts.", "နောက်ဆုံး download နဲ့ post လုပ်ဆောင်မှတ်တမ်း။ Kind=အမျိုးအစား၊ Ref=နံပါတ်၊ Status=ရလဒ်၊ Detail=အသေးစိတ်"));
   let items;
   try {
     ({ items } = await api("/runs"));
@@ -636,7 +651,7 @@ views.runs = async () => {
 function renderLogin(message) {
   document.querySelectorAll(".nav-link").forEach((a) => a.classList.remove("active"));
   const form = el("form", { class: "card" },
-    el("div", { class: "field" }, el("label", { for: "tok", text: "Dashboard token" }),
+    el("div", { class: "field" }, lab("tok", "Dashboard token", "Dashboard password ထည့်ပါ"),
       el("input", { id: "tok", name: "token", type: "password", required: true, autocomplete: "current-password" })),
     el("div", { class: "actions" }, el("button", { class: "primary", type: "submit", text: "Sign in" })),
   );
@@ -653,7 +668,7 @@ function renderLogin(message) {
       submit.disabled = false;
     }
   });
-  view.replaceChildren(el("h1", { text: "Sign in" }), message ? banner("error", message) : el("p", { class: "lede", text: "This dashboard is token protected." }), form);
+  view.replaceChildren(el("h1", { text: "Sign in" }), message ? banner("error", message) : lede("This dashboard is token protected.", "ဝင်ရောက်ဖို့ Dashboard password လိုတယ်"), form);
 }
 
 // ── router ───────────────────────────────────────────────────────────
