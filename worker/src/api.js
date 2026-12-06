@@ -2,7 +2,7 @@
 
 import { HttpError, json, bad, notFound, pick, str, int, oneOf, bool01, idFromParam, HHMM_RE, USERNAME_RE } from "./http.js";
 import { seedIfNeeded } from "./seed.js";
-import { dispatchDownload, dispatchPost } from "./github.js";
+import { dispatchDownload, dispatchPost, dispatchSync } from "./github.js";
 import { notifyAdmin } from "./bot.js";
 
 function nowIso() {
@@ -43,9 +43,20 @@ export async function handleApi(request, url, env) {
     return ingestPostResult(db, env, request, idFromParam(ingestPost[1]));
   }
 
+  // The sync runner reports which accounts live in the UPLOADER_SESSIONS secret.
+  if (path === "/api/ingest/uploaders") {
+    if (method !== "POST") return methodNotAllowed(method);
+    return ingestUploaders(db, request);
+  }
+
   await seedIfNeeded(db);
 
   if (path === "/api/stats") return stats(db);
+
+  if (path === "/api/uploaders/sync") {
+    if (method !== "POST") return methodNotAllowed(method);
+    return uploadersSync(db, env);
+  }
 
   const m = path.match(/^\/api\/(sources|pools|uploaders|schedules)(?:\/(\d+)(\/\w+)?)?$/);
   if (m) {
@@ -451,6 +462,7 @@ async function poolsRoute(db, env, id, mode, request) {
 // ── uploaders ────────────────────────────────────────────────────────
 
 const UPLOADER_STATUSES = ["active", "cooldown", "paused"];
+const POST_VISIBILITIES = ["public", "contacts", "close_friends"];
 
 async function uploadersRoute(db, env, id, mode, request) {
   if (!id && mode !== "post") {
@@ -473,7 +485,7 @@ async function uploadersRoute(db, env, id, mode, request) {
 
   if (mode === "get") return json(await one(db, "SELECT * FROM uploaders WHERE id = ?", id));
 
-  const body = await pick(request, mode, ["label", "tg_user_id", "status", "cooldown_days"]);
+  const body = await pick(request, mode, ["label", "tg_user_id", "status", "cooldown_days", "post_visibility"]);
   const sets = [];
   const vals = [];
   if (body.label !== undefined) {
@@ -492,6 +504,11 @@ async function uploadersRoute(db, env, id, mode, request) {
   if (body.cooldown_days !== undefined) {
     sets.push("cooldown_days = ?");
     vals.push(int(body.cooldown_days, "cooldown_days", { min: 0, max: 90 }));
+  }
+  if (body.post_visibility !== undefined) {
+    if (!POST_VISIBILITIES.includes(body.post_visibility)) throw bad(`post_visibility must be one of: ${POST_VISIBILITIES.join(", ")}`);
+    sets.push("post_visibility = ?");
+    vals.push(body.post_visibility);
   }
 
   if (mode === "patch") {
@@ -578,6 +595,8 @@ async function schedulesRoute(db, env, id, mode, request) {
 
   if (mode === "patch") {
     await one(db, "SELECT id FROM schedules WHERE id = ?", id);
+    // times / timezone / jitter / on-off changed => let the scheduler recompute the next slot
+    if (["times", "tz", "jitter_seconds", "active"].some((k) => body[k] !== undefined)) sets.push("next_run_at = NULL");
     await db.prepare(`UPDATE schedules SET ${sets.join(", ")} WHERE id = ?`).bind(...vals, id).run();
     return json(withTimes(await db.prepare("SELECT * FROM schedules WHERE id = ?").bind(id).first()));
   }
@@ -670,7 +689,7 @@ async function postAction(db, env, id, action) {
   if (!story) return notFound("story not found");
   if (!story.r2_key) return bad("story has no media in R2 — download its source first");
 
-  const uploader = await one(db, "SELECT id, label, tg_user_id FROM uploaders WHERE id = ?", post.uploader_id);
+  const uploader = await one(db, "SELECT id, label, tg_user_id, post_visibility FROM uploaders WHERE id = ?", post.uploader_id);
   if (!uploader) return notFound("uploader not found");
 
   await db.prepare("UPDATE posts SET status = 'posting', attempts = attempts + 1, error = NULL WHERE id = ?")
@@ -682,6 +701,7 @@ async function postAction(db, env, id, action) {
     label: uploader.label,
     mediaType: story.media_type,
     chatId: String(env.ADMIN_ID || "").trim(),
+    visibility: uploader.post_visibility,
   });
   if (!result.ok) {
     await db.prepare("UPDATE posts SET status = ?, error = ? WHERE id = ?")
@@ -705,4 +725,86 @@ async function runs(db) {
   return json({ items: rows.results });
 }
 
-export { one };
+export { one, postAction, sourceDownload };
+
+
+// ── uploader sync (accounts come from the GitHub secret) ─────────────
+
+// POST /api/uploaders/sync — ask the runner to check every session now.
+async function uploadersSync(db, env) {
+  // A session must never be open from two runners at once (Telegram would kill it).
+  const busyPost = await db
+    .prepare("SELECT 1 AS x FROM runs WHERE kind = 'post-now' AND started_at > ? LIMIT 1")
+    .bind(new Date(Date.now() - 4 * 60 * 1000).toISOString())
+    .first();
+  if (busyPost) return bad("post တစ်ခု အခုလေးတင်ပဲ စတင်ထားတယ် — ၄ မိနစ်လောက်နေမှ Sync ပြန်နှိပ်ပါ");
+  const result = await dispatchSync(env);
+  const status = result.ok ? "dispatched" : result.queued ? "queued" : "failed";
+  await db.prepare("INSERT INTO runs (kind, ref_id, status, detail, started_at) VALUES ('sync-uploaders', NULL, ?, ?, ?)")
+    .bind(status, result.detail, nowIso())
+    .run();
+  return json({ ok: true, dispatch: result });
+}
+
+// POST /api/ingest/uploaders — runner result: [{label, ok, user_id, username, name, error}].
+// Only public profile fields ever arrive here, never session strings.
+// New accounts start `paused` so nothing posts until a human switches it on.
+async function ingestUploaders(db, request) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return bad("invalid JSON body");
+  }
+  const accounts = Array.isArray(body.accounts) ? body.accounts.slice(0, 50) : [];
+  const stamp = nowIso();
+  const seen = [];
+  let added = 0;
+
+  for (const a of accounts) {
+    const label = str(a.label, "label", { required: true, max: 60 });
+    const ok = a.ok === true ? 1 : 0;
+    const userId = a.user_id ? int(a.user_id, "user_id", { min: 1 }) : null;
+    const username = a.username ? str(a.username, "username", { max: 64 }) : null;
+    const name = a.name ? str(a.name, "name", { max: 120 }) : null;
+    const error = ok ? null : (str(a.error, "error", { max: 200 }) || "session check failed");
+
+    const existing = await db.prepare("SELECT id FROM uploaders WHERE lower(label) = lower(?)").bind(label).first();
+    if (existing) {
+      await db
+        .prepare(
+          `UPDATE uploaders SET tg_user_id = COALESCE(?, tg_user_id), username = ?, display_name = ?,
+                  session_ok = ?, session_error = ?, checked_at = ?, secret_missing = 0 WHERE id = ?`,
+        )
+        .bind(userId, username, name, ok, error, stamp, existing.id)
+        .run();
+      seen.push(existing.id);
+    } else {
+      const res = await db
+        .prepare(
+          `INSERT INTO uploaders (label, tg_user_id, status, cooldown_days, created_at,
+                                  username, display_name, session_ok, session_error, checked_at, secret_missing)
+           VALUES (?, ?, 'paused', 7, ?, ?, ?, ?, ?, ?, 0)`,
+        )
+        .bind(label, userId, stamp, username, name, ok, error, stamp)
+        .run();
+      seen.push(res.meta.last_row_id);
+      added += 1;
+    }
+  }
+
+  // Only a complete listing may flag the rest as "gone from the secret".
+  let missing = 0;
+  if (body.complete === true && seen.length) {
+    const res = await db
+      .prepare(`UPDATE uploaders SET secret_missing = 1 WHERE id NOT IN (${seen.map(() => "?").join(",")})`)
+      .bind(...seen)
+      .run();
+    missing = res.meta.changes || 0;
+  }
+
+  await db.prepare("INSERT INTO runs (kind, ref_id, status, detail, started_at, finished_at) VALUES ('sync-uploaders', NULL, 'success', ?, ?, ?)")
+    .bind(`${accounts.length} account(s) checked, ${added} new, ${missing} missing from secret`, stamp, stamp)
+    .run();
+  return json({ ok: true, checked: accounts.length, added, missing });
+}

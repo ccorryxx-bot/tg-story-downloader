@@ -20,6 +20,10 @@ on:
         description: "admin chat id to notify on failure"
         required: false
         default: ""
+      visibility:
+        description: "public | contacts | close_friends — who may see the posted story"
+        required: false
+        default: "public"
 
 # Uploaders post one at a time so a rate limit can't cascade across accounts.
 concurrency:
@@ -60,4 +64,5 @@ jobs:
           LABEL: ${{ github.event.inputs.label }}
           MEDIA_TYPE: ${{ github.event.inputs.media_type }}
           CHAT_ID: ${{ github.event.inputs.chat_id }}
+          VISIBILITY: ${{ github.event.inputs.visibility }}
         run: python scripts/post_story.py

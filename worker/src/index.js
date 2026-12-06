@@ -8,8 +8,14 @@ import { handleTelegram } from "./bot.js";
 import { handleApi } from "./api.js";
 import { isAuthed, readCookie, timingSafeEqual } from "./auth.js";
 import { json } from "./http.js";
+import { runScheduled } from "./scheduler.js";
 
 export default {
+  // Cron trigger (see wrangler.toml): polls sources and fires schedules.
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(runScheduled(env));
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/tg/webhook" || (request.method === "POST" && url.pathname === "/")) {

@@ -23,6 +23,7 @@ POST_ID      = os.environ.get("POST_ID", "").strip()
 STORY_ID     = os.environ.get("STORY_ID", "").strip()
 LABEL        = os.environ.get("LABEL", "").strip()
 MEDIA_TYPE   = os.environ.get("MEDIA_TYPE", "photo").strip()
+VISIBILITY   = (os.environ.get("VISIBILITY", "public").strip() or "public")
 INGEST_URL   = os.environ.get("INGEST_URL", "").rstrip("/")
 INGEST_SECRET = os.environ.get("INGEST_SECRET", "")
 
@@ -174,9 +175,18 @@ async def main():
     if not await client.is_user_authorized():
         fail("uploader session not authorized — check the secret value")
 
-    # Public story. The input rule class is InputPrivacyValueAllowAll; the
-    # "Rule" spelling only exists in some Telethon builds.
-    rule = getattr(types, "InputPrivacyValueAllowAll", None) or types.InputPrivacyValueAllowContacts
+    # Who may see the story comes from the uploader's `post_visibility`.
+    # If the Telethon build lacks the needed rule class we fail instead of
+    # quietly falling back to something more public.
+    rule_names = {
+        "public": "InputPrivacyValueAllowAll",
+        "contacts": "InputPrivacyValueAllowContacts",
+        "close_friends": "InputPrivacyValueAllowCloseFriends",
+    }
+    rule = getattr(types, rule_names.get(VISIBILITY, ""), None)
+    if rule is None:
+        fail(f"visibility {VISIBILITY!r} is not supported by this Telethon build")
+    print(f"[INFO] story visibility: {VISIBILITY}", flush=True)
 
     try:
         # upload_file returns a bare InputFile; SendStory needs InputMedia, so

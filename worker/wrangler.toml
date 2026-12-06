@@ -51,3 +51,8 @@ DISPATCH_ENABLED = "true"
 #   INGEST_SECRET      - shared secret the Actions runner sends on
 #                        POST /api/ingest/source/:id (mirror it as the repo
 #                        secret INGEST_SECRET).
+
+# Cron brain: polls due sources, fires schedules, dispatches approved posts.
+# Same expression that is already live; one tick per minute.
+[triggers]
+crons = ["* * * * *"]

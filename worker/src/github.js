@@ -4,6 +4,7 @@
 
 const WORKFLOW_FILE = "download-story.yml";
 const POST_WORKFLOW_FILE = "post-story.yml";
+const SYNC_WORKFLOW_FILE = "sync-uploaders.yml";
 
 // Shared POST /workflows/<file>/dispatches. Both callers do their own
 // DISPATCH_ENABLED / secret checks first, so this stays a plain request.
@@ -52,7 +53,7 @@ export async function dispatchDownload(env, { storyLink, chatId, kind, refId, pe
 
 // Post one stored story from the uploader whose label matches the session
 // secret `UPLOADER_SESSION_<LABEL>` in the repo.
-export async function dispatchPost(env, { postId, storyId, label, mediaType, chatId }) {
+export async function dispatchPost(env, { postId, storyId, label, mediaType, chatId, visibility }) {
   if (env.DISPATCH_ENABLED !== "true") {
     return {
       ok: false,
@@ -70,5 +71,18 @@ export async function dispatchPost(env, { postId, storyId, label, mediaType, cha
     label,
     media_type: mediaType || "photo",
     chat_id: chatId || "",
+    visibility: visibility || "public",
   });
+}
+
+// Ask the runner to check every session in UPLOADER_SESSIONS and report who
+// each account is back to /api/ingest/uploaders. No inputs, no secrets sent.
+export async function dispatchSync(env) {
+  if (env.DISPATCH_ENABLED !== "true") {
+    return { ok: false, queued: true, detail: "dispatch disabled (sync recorded)" };
+  }
+  if (!env.GH_PAT || !env.GITHUB_REPO) {
+    return { ok: false, detail: "GH_PAT / GITHUB_REPO secret missing" };
+  }
+  return dispatch(env, SYNC_WORKFLOW_FILE, {});
 }

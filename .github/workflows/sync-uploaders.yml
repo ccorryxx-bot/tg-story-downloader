@@ -1,0 +1,35 @@
+name: Sync Uploaders
+
+# Dashboard "Sync accounts" button dispatches this. It reads UPLOADER_SESSIONS,
+# checks each session, and reports account names (never the sessions) back.
+on:
+  workflow_dispatch:
+
+# Own group on purpose: sharing `uploader` with Post Story would let GitHub
+# cancel a queued post. The Worker avoids dispatching both at the same time.
+concurrency:
+  group: uploader-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install telethon requests
+
+      - name: Check uploader sessions
+        env:
+          UPLOADER_TG_API_ID: ${{ secrets.UPLOADER_TG_API_ID }}
+          UPLOADER_TG_API_HASH: ${{ secrets.UPLOADER_TG_API_HASH }}
+          UPLOADER_SESSIONS: ${{ secrets.UPLOADER_SESSIONS }}
+          INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
+          INGEST_URL: https://tg-story-downloader.ccorryxx.workers.dev
+        run: python scripts/sync_uploaders.py
