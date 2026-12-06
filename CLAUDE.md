@@ -5,7 +5,7 @@ Add a row BEFORE you start editing, remove it in the push that finishes the work
 
 | Area | Who / session | Since | Notes |
 |------|---------------|-------|-------|
-| _(none)_ | | | |
+| uploader secrets (scripts/sync_uploaders.py, post_story.py, sync/post workflows, app.js hints) | Claude (chat session, 2026-12-07) | 2026-12-07 | read UPLOADER*/UPLOADER1* env groups, per-account api creds |
 
 ## Rules that exist because they were broken once
 - **Pull first, push always.** A push to `main` auto-deploys the Worker (Cloudflare Workers Builds, ~40 s) and
