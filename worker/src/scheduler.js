@@ -63,7 +63,7 @@ async function fireSchedules(db, env, now) {
     await db
       .prepare(
         `SELECT sc.*, u.label AS u_label, u.status AS u_status, u.session_ok AS u_session_ok,
-                u.secret_missing AS u_missing, u.cooldown_days AS u_cooldown
+                u.secret_missing AS u_missing, u.dup_of AS u_dup, u.cooldown_days AS u_cooldown
            FROM schedules sc JOIN uploaders u ON u.id = sc.uploader_id
           WHERE sc.active = 1 ORDER BY sc.id`,
       )
@@ -135,6 +135,7 @@ async function fireSchedules(db, env, now) {
 }
 
 function uploaderBlock(sc) {
+  if (sc.u_dup) return { text: "secret ထဲမှာ key ထပ်နေတဲ့ row — မူလ account row ကိုပဲ သုံးပါ", log: false };
   if (sc.u_status !== "active") return { text: `uploader က ${sc.u_status} ဖြစ်နေတယ်`, log: false };
   if (sc.u_missing) return { text: "uploader ရဲ့ session က GitHub secret ထဲ မရှိတော့ဘူး", log: true };
   if (sc.u_session_ok !== 1) return { text: "session မစစ်ရသေးဘူး/သေနေတယ် — Uploaders မှာ Sync accounts နှိပ်ပါ", log: true };

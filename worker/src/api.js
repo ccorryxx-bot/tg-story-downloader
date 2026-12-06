@@ -776,7 +776,7 @@ async function ingestUploaders(db, request) {
   }
   const accounts = Array.isArray(body.accounts) ? body.accounts.slice(0, 50) : [];
   const stamp = nowIso();
-  const seen = [];
+  const checked = []; // { id, userId, ok }
   let added = 0;
 
   for (const a of accounts) {
@@ -787,16 +787,17 @@ async function ingestUploaders(db, request) {
     const name = a.name ? str(a.name, "name", { max: 120 }) : null;
     const error = ok ? null : (str(a.error, "error", { max: 200 }) || "session check failed");
 
+    let id;
     const existing = await db.prepare("SELECT id FROM uploaders WHERE lower(label) = lower(?)").bind(label).first();
     if (existing) {
       await db
         .prepare(
           `UPDATE uploaders SET tg_user_id = COALESCE(?, tg_user_id), username = ?, display_name = ?,
-                  session_ok = ?, session_error = ?, checked_at = ?, secret_missing = 0 WHERE id = ?`,
+                  session_ok = ?, session_error = ?, checked_at = ?, secret_missing = 0, dup_of = NULL WHERE id = ?`,
         )
         .bind(userId, username, name, ok, error, stamp, existing.id)
         .run();
-      seen.push(existing.id);
+      id = existing.id;
     } else {
       const res = await db
         .prepare(
@@ -806,23 +807,59 @@ async function ingestUploaders(db, request) {
         )
         .bind(label, userId, stamp, username, name, ok, error, stamp)
         .run();
-      seen.push(res.meta.last_row_id);
+      id = res.meta.last_row_id;
       added += 1;
+    }
+    checked.push({ id, userId, ok });
+  }
+
+  // One Telegram account may sit under several secret keys. Keep a single
+  // canonical row per account (prefer the one that already has configuration)
+  // and point the extra key rows at it, so each real account is listed once.
+  const groups = new Map();
+  for (const c of checked) {
+    if (!c.ok || !c.userId) continue;
+    if (!groups.has(c.userId)) groups.set(c.userId, []);
+    groups.get(c.userId).push(c);
+  }
+  let duplicates = 0;
+  for (const rows of groups.values()) {
+    if (rows.length < 2) continue;
+    let best = rows[0];
+    let bestScore = -1;
+    for (const r of rows) {
+      const { score } = await db
+        .prepare(
+          `SELECT (SELECT COUNT(*) FROM schedules WHERE uploader_id = ?1)
+                + (SELECT COUNT(*) FROM uploader_pools WHERE uploader_id = ?1)
+                + (SELECT status = 'active' FROM uploaders WHERE id = ?1) AS score`,
+        )
+        .bind(r.id)
+        .first();
+      if (score > bestScore) {
+        best = r;
+        bestScore = score;
+      }
+    }
+    for (const r of rows) {
+      if (r === best) continue;
+      await db.prepare("UPDATE uploaders SET dup_of = ? WHERE id = ?").bind(best.id, r.id).run();
+      duplicates += 1;
     }
   }
 
   // Only a complete listing may flag the rest as "gone from the secret".
   let missing = 0;
-  if (body.complete === true && seen.length) {
+  if (body.complete === true && checked.length) {
     const res = await db
-      .prepare(`UPDATE uploaders SET secret_missing = 1 WHERE id NOT IN (${seen.map(() => "?").join(",")})`)
-      .bind(...seen)
+      .prepare(`UPDATE uploaders SET secret_missing = 1 WHERE id NOT IN (${checked.map(() => "?").join(",")})`)
+      .bind(...checked.map((c) => c.id))
       .run();
     missing = res.meta.changes || 0;
   }
 
   await db.prepare("INSERT INTO runs (kind, ref_id, status, detail, started_at, finished_at) VALUES ('sync-uploaders', NULL, 'success', ?, ?, ?)")
-    .bind(`${accounts.length} account(s) checked, ${added} new, ${missing} missing from secret`, stamp, stamp)
+    .bind(`${accounts.length} key(s) checked, ${added} new, ${duplicates} duplicate key(s), ${missing} missing from secret`, stamp, stamp)
     .run();
-  return json({ ok: true, checked: accounts.length, added, missing });
+  return json({ ok: true, checked: accounts.length, added, duplicates, missing });
 }

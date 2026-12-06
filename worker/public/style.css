@@ -227,3 +227,8 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: upp
 .chip { padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); background: transparent;
         color: var(--text); font-size: 13px; cursor: pointer; }
 .chip:hover { border-color: var(--bad); color: var(--bad); }
+
+/* ── collapsed side sections on Uploaders ─────────────── */
+details.side { margin-top: 18px; }
+details.side > summary { cursor: pointer; color: var(--muted); font-size: 14px; padding: 6px 0; }
+details.side[open] > summary { color: var(--text); margin-bottom: 8px; }

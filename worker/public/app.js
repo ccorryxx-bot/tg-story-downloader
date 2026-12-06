@@ -367,9 +367,44 @@ views.uploaders = async () => {
     view.append(empty("Uploader မရှိသေးဘူး — Sync accounts နှိပ်ပါ။"));
     return;
   }
+  const main = items.filter((u) => !u.secret_missing && !u.dup_of);
+  const dups = items.filter((u) => !u.secret_missing && u.dup_of);
+  const gone = items.filter((u) => u.secret_missing);
+
+  if (dups.length) {
+    view.append(banner("alert",
+      `⚠ GitHub secret ထဲမှာ key ${dups.length + new Set(dups.map((d) => d.dup_of)).size} ခုက Telegram account ${new Set(dups.map((d) => d.dup_of)).size} ခုတည်းကို ညွှန်နေတယ် ` +
+      `(ထပ်နေတဲ့ key: ${dups.map((d) => d.label).join(", ")})။ Secret ထဲက မလိုတဲ့ key ကို ဖယ်ပြီး Sync ပြန်နှိပ်ပါ။`));
+  }
+  if (!main.length) view.append(empty("အသုံးပြုလို့ရတဲ့ account မရှိသေးဘူး — secret ကို စစ်ပြီး Sync accounts နှိပ်ပါ။"));
   view.append(el("div", { class: "grid" },
-    items.map((u) => uploaderCard(u, pools, schedules.find((s) => s.uploader_id === u.id)))));
+    main.map((u) => uploaderCard(u, pools, schedules.find((s) => s.uploader_id === u.id), dups.filter((d) => d.dup_of === u.id)))));
+  if (dups.length) view.append(sideSection(`Secret ထဲမှာ key ထပ်နေတာ (${dups.length})`, dups.map((u) => ghostCard(u, "dup", items.find((x) => x.id === u.dup_of)))));
+  if (gone.length) view.append(sideSection(`Secret ထဲမှာ မရှိတော့တာ (${gone.length})`, gone.map((u) => ghostCard(u, "gone"))));
 };
+
+function sideSection(summaryText, nodes) {
+  return el("details", { class: "side" }, el("summary", { text: summaryText }), el("div", { class: "grid" }, nodes));
+}
+
+// A row that is not a usable account: a duplicate key, or a key removed from the secret.
+function ghostCard(u, kind, canonical) {
+  const dup = kind === "dup";
+  const card = el("div", { class: "card" });
+  card.append(
+    el("div", { class: "item-head" }, el("strong", { text: u.label }), pill(dup ? "key ထပ်နေ" : "secret ထဲမှာ မရှိ", dup ? "warn" : "bad")),
+    el("p", { class: "meta", text: dup
+      ? `Telegram account တူတူပဲ (${(canonical && (canonical.display_name || canonical.label)) || "?"}) — secret ထဲက "${u.label}" key ကို ဖယ်ပါ`
+      : `GitHub secret ထဲမှာ "${u.label}" key မရှိတော့ဘူး` }),
+  );
+  const del = el("button", { class: "sm danger", type: "button", text: "Delete row" });
+  del.addEventListener("click", () => {
+    if (!confirm(`Delete row ${u.label}?${dup ? " (secret ထဲက key မဖယ်သရွေ့ Sync နှိပ်ရင် ပြန်ပေါ်လာမယ်)" : ""}`)) return;
+    busy(del, () => api(`/uploaders/${u.id}`, { method: "DELETE" }).then(render));
+  });
+  card.append(el("div", { class: "actions" }, del));
+  return card;
+}
 
 function sessionPill(u) {
   if (u.secret_missing) return pill("secret ထဲမှာ မရှိ", "bad");
@@ -378,20 +413,17 @@ function sessionPill(u) {
   return pill("မစစ်ရသေး", "warn");
 }
 
-function uploaderCard(u, pools, sc) {
-  const title = u.username ? `@${u.username}` : u.label;
+function uploaderCard(u, pools, sc, extra = []) {
+  const title = u.display_name || (u.username ? `@${u.username}` : u.label);
   const card = el("div", { class: "card" });
   card.append(
     el("div", { class: "item-head" },
       el("strong", { text: title }),
       el("span", {}, statusPill(u.status), " ", sessionPill(u))),
-    el("p", { class: "meta", text: [
-      u.display_name,
-      `label: ${u.label}`,
-      u.tg_user_id ? `id ${u.tg_user_id}` : null,
-      u.checked_at ? `စစ်ထားတာ ${when(u.checked_at)}` : "Sync မလုပ်ရသေးဘူး",
-    ].filter(Boolean).join(" · ") }),
+    el("p", { class: "meta", text: [u.username ? `@${u.username}` : "username မရှိ", u.tg_user_id ? `id ${u.tg_user_id}` : null].filter(Boolean).join(" · ") }),
+    el("p", { class: "meta", text: `secret key: ${u.label} · ${u.checked_at ? `စစ်ထားတာ ${when(u.checked_at)}` : "Sync မလုပ်ရသေးဘူး"}` }),
   );
+  if (extra.length) card.append(el("p", { class: "meta", text: `⚠ ဒီ account ကို key ထပ်ညွှန်နေတယ်: ${extra.map((x) => x.label).join(", ")}` }));
   if (u.session_ok === 0 && u.session_error) card.append(el("p", { class: "meta", text: `⚠ ${u.session_error}` }));
   if (sc && sc.last_error) card.append(el("p", { class: "meta", text: `⚠ schedule: ${sc.last_error}` }));
   if (sc && sc.last_fired_at) card.append(el("p", { class: "meta", text: `နောက်ဆုံး queue ထည့်ခဲ့တာ ${when(sc.last_fired_at)}` }));

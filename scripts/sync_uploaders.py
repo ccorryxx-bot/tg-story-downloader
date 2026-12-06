@@ -37,7 +37,13 @@ async def check(api_id, api_hash, label, session):
             return {"label": label, "ok": False, "error": "session not authorized (revoked or expired)"}
         me = await client.get_me()
         name = " ".join(x for x in (me.first_name, me.last_name) if x) or None
-        return {"label": label, "ok": True, "user_id": me.id, "username": me.username, "name": name}
+        username = me.username
+        if not username:  # accounts whose public usernames are all "collectible"
+            for u in getattr(me, "usernames", None) or []:
+                if getattr(u, "active", True) and getattr(u, "username", None):
+                    username = u.username
+                    break
+        return {"label": label, "ok": True, "user_id": me.id, "username": username, "name": name}
     except Exception as e:  # class name only: never echo anything session-related
         return {"label": label, "ok": False, "error": type(e).__name__}
     finally:
