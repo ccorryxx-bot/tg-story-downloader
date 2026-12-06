@@ -354,6 +354,8 @@ async function sourcesRoute(db, env, id, mode, request) {
   if (mode === "delete") {
     await one(db, "SELECT id FROM sources WHERE id = ?", id);
     await db.batch([
+      // queued posts of this source's stories would point at nothing once the stories are gone
+      db.prepare("DELETE FROM posts WHERE story_id IN (SELECT id FROM stories WHERE source_id = ?)").bind(id),
       db.prepare("DELETE FROM stories WHERE source_id = ?").bind(id),
       db.prepare("UPDATE pools SET source_id = NULL WHERE source_id = ?").bind(id),
       db.prepare("DELETE FROM sources WHERE id = ?").bind(id),
@@ -488,7 +490,11 @@ async function uploadersRoute(db, env, id, mode, request) {
 
   if (mode === "delete") {
     await one(db, "SELECT id FROM uploaders WHERE id = ?", id);
+    // schedules.uploader_id is a real FOREIGN KEY, so everything that points at
+    // the uploader goes first (children before parent, in one batch).
     await db.batch([
+      db.prepare("DELETE FROM posts WHERE uploader_id = ?").bind(id),
+      db.prepare("DELETE FROM schedules WHERE uploader_id = ?").bind(id),
       db.prepare("DELETE FROM uploader_pools WHERE uploader_id = ?").bind(id),
       db.prepare("DELETE FROM uploaders WHERE id = ?").bind(id),
     ]);
