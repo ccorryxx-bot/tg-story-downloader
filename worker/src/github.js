@@ -31,7 +31,25 @@ async function dispatch(env, workflowFile, inputs) {
     : { ok: false, detail: `HTTP ${res.status} from GitHub` };
 }
 
-export async function dispatchDownload(env, { storyLink, chatId, kind, refId, peerId }) {
+// True while a run of this workflow is queued or running. The scheduler uses it
+// so a slow run is never piled on by the next poll (Actions minutes are finite).
+export async function hasActiveRun(env, workflowFile = WORKFLOW_FILE) {
+  if (!env.GH_PAT || !env.GITHUB_REPO) return false;
+  for (const status of ["in_progress", "queued"]) {
+    try {
+      const res = await fetch(
+        `https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/${workflowFile}/runs?status=${status}&per_page=1`,
+        { headers: { Authorization: `token ${env.GH_PAT}`, Accept: "application/vnd.github+json", "User-Agent": "tg-story-downloader-worker" } },
+      );
+      if (res.ok && (await res.json()).total_count > 0) return true;
+    } catch {
+      /* unknown => don't block */
+    }
+  }
+  return false;
+}
+
+export async function dispatchDownload(env, { storyLink, chatId, kind, refId, peerId, quiet }) {
   if (env.DISPATCH_ENABLED !== "true") {
     return {
       ok: false,
@@ -47,6 +65,7 @@ export async function dispatchDownload(env, { storyLink, chatId, kind, refId, pe
   if (peerId) inputs.peer_id = String(peerId);
   // Lets the runner push downloaded files back to /api/ingest/source/<id>.
   if (kind === "download-source" && refId) inputs.source_id = String(refId);
+  if (quiet) inputs.quiet = "1";
 
   return dispatch(env, WORKFLOW_FILE, inputs);
 }

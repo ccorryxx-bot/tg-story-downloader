@@ -15,6 +15,10 @@ on:
       source_id:
         description: "Optional dashboard source id — files are pushed back to /api/ingest/source/<id>"
         required: false
+      quiet:
+        description: "1 = scheduled poll: skip Telegram chatter and copies sent back to the chat"
+        required: false
+        default: "0"
 
 # The downloader session is single-use, so runs must not overlap.
 concurrency:
@@ -25,7 +29,7 @@ jobs:
   download:
     runs-on: ubuntu-latest
     # A whole active story set can be dozens of files; one story needs ~1 min.
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -46,6 +50,7 @@ jobs:
           CHAT_ID: ${{ github.event.inputs.chat_id }}
           PEER_ID: ${{ github.event.inputs.peer_id }}
           SOURCE_ID: ${{ github.event.inputs.source_id }}
+          QUIET: ${{ github.event.inputs.quiet }}
           INGEST_URL: https://tg-story-downloader.ccorryxx.workers.dev
           INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
         run: python scripts/download_story.py

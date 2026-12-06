@@ -19,6 +19,8 @@ STORY_LINK      = os.environ.get("STORY_LINK", "")
 CHAT_ID         = os.environ.get("CHAT_ID", "")
 PEER_ID         = os.environ.get("PEER_ID", "").strip()
 SOURCE_ID       = os.environ.get("SOURCE_ID", "").strip()
+# QUIET=1 (scheduled polls): no per-run chatter and no copies sent back to the admin chat.
+QUIET           = os.environ.get("QUIET", "0").strip() == "1"
 INGEST_URL      = os.environ.get("INGEST_URL", "").rstrip("/")
 INGEST_SECRET   = os.environ.get("INGEST_SECRET", "")
 
@@ -81,6 +83,31 @@ def send_message(text):
         )
     except Exception as e:
         print(f"[WARN] send_message: {e}")
+
+
+def note(text):
+    """Progress chatter: always in the Actions log, in Telegram only when not QUIET."""
+    if QUIET:
+        print(text, flush=True)
+    else:
+        send_message(text)
+
+
+def known_story_ids():
+    """Story ids this source already has in R2, so a poll only fetches what is new.
+    Any failure returns an empty set, i.e. the old download-everything behaviour."""
+    try:
+        r = requests.get(
+            f"{INGEST_URL}/api/ingest/source/{SOURCE_ID}/known",
+            headers={"x-ingest-secret": INGEST_SECRET},
+            timeout=20,
+        )
+        if r.status_code == 200:
+            return {int(i) for i in r.json().get("ids", [])}
+        print(f"[WARN] known ids: HTTP {r.status_code}", flush=True)
+    except Exception as e:
+        print(f"[WARN] known ids: {type(e).__name__}", flush=True)
+    return set()
 
 
 def send_video(local_path, caption=""):
@@ -220,6 +247,8 @@ async def send_story(client, story, label):
     file_path = matches[0]
 
     is_video = file_path.lower().endswith((".mp4", ".mov", ".webm"))
+    if QUIET:  # R2 is the archive; don't flood the admin chat on every poll
+        return True, file_path, is_video
     ok = send_video(file_path, caption=f"{label} story") if is_video \
         else send_photo(file_path, caption=f"{label} story")
 
@@ -282,9 +311,9 @@ async def main():
 
     source = Source(username, int(story_id) if story_id else None, PEER_ID)
 
-    send_message(f"📡 Session connecting — {source.label}...")
+    note(f"📡 Session connecting — {source.label}...")
     if not source.single:
-        send_message("📚 No story id in the link — pulling every active story")
+        note("📚 No story id in the link — pulling every active story")
     client = TelegramClient(
         StringSession(STRING_SESSION), API_ID, API_HASH,
         connection_retries=None, request_retries=5,
@@ -300,7 +329,19 @@ async def main():
         await client.disconnect()
         sys.exit(1)
 
-    send_message(f"📥 Downloading {len(stories)} story item(s): {[s.id for s in stories][:20]}")
+    # Whole-account runs only fetch what R2 doesn't have yet (a single-story
+    # link is an explicit request, so that one is always fetched).
+    if ingest_ready() and not source.single:
+        known = known_story_ids()
+        fresh = [s for s in stories if s.id not in known]
+        print(f"[INFO] {len(stories)} on Telegram, {len(known)} already stored, {len(fresh)} new", flush=True)
+        if not fresh:
+            note(f"ℹ️ {source.label}: story အသစ်မရှိဘူး — {len(stories)} ခုလုံး သိမ်းပြီးသား")
+            await client.disconnect()
+            return
+        stories = fresh
+
+    note(f"📥 Downloading {len(stories)} story item(s): {[s.id for s in stories][:20]}")
     sent = 0
     stored = 0
     attempted = len(stories)
@@ -334,7 +375,10 @@ async def main():
         send_message("❌ Nothing could be downloaded")
         sys.exit(1)
 
-    if ingest_ready():
+    if QUIET:
+        if stored:
+            send_message(f"🆕 {source.label}: story အသစ် {stored} ခု သိမ်းပြီးပြီ")
+    elif ingest_ready():
         send_message(f"✅ Done — sent {sent}/{attempted}, stored {stored}/{attempted}")
     else:
         send_message(f"✅ Done — {sent}/{attempted} sent")

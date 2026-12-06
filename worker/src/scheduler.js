@@ -9,6 +9,7 @@
 // group, and GitHub drops all but the newest pending run in a group.
 
 import { sourceDownload, postAction } from "./api.js";
+import { hasActiveRun } from "./github.js";
 import { notifyAdmin } from "./bot.js";
 
 const DEFAULT_TZ = "Asia/Yangon";
@@ -37,6 +38,8 @@ async function pollSources(db, env, now) {
     .bind(new Date(now.getTime() - DOWNLOAD_GAP_MS).toISOString())
     .first();
   if (recent) return;
+  // A previous download still queued/running => wait; never stack runs.
+  if (env.DISPATCH_ENABLED === "true" && (await hasActiveRun(env))) return;
 
   const due = await db
     .prepare(
@@ -47,7 +50,8 @@ async function pollSources(db, env, now) {
         ORDER BY COALESCE(last_polled_at, '') LIMIT 1`,
     )
     .first();
-  if (due) await sourceDownload(db, env, due.id);
+  // quiet: scheduled polls skip chat chatter; the runner also fetches only new stories.
+  if (due) await sourceDownload(db, env, due.id, { quiet: true });
 }
 
 // ── 2. schedules ─────────────────────────────────────────────────────

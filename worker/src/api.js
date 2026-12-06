@@ -24,6 +24,17 @@ export async function handleApi(request, url, env) {
     return json({ mode: env.AUTH_MODE || "open", dispatchEnabled: env.DISPATCH_ENABLED === "true" });
   }
 
+  // The downloader asks which story ids are already in R2 so it fetches only new ones.
+  const ingestKnown = path.match(/^\/api\/ingest\/source\/(\d+)\/known$/);
+  if (ingestKnown) {
+    if (method !== "GET") return methodNotAllowed(method);
+    const rows = await db
+      .prepare("SELECT story_id FROM stories WHERE source_id = ? AND status = 'stored'")
+      .bind(idFromParam(ingestKnown[1]))
+      .all();
+    return json({ ids: rows.results.map((r) => r.story_id) });
+  }
+
   const ingest = path.match(/^\/api\/ingest\/source\/(\d+)$/);
   if (ingest) {
     if (method !== "POST") return methodNotAllowed(method);
@@ -105,7 +116,7 @@ function methodNotAllowed(method) {
 }
 
 // POST /api/sources/:id/download — pull this source's stories now.
-async function sourceDownload(db, env, id) {
+async function sourceDownload(db, env, id, opts = {}) {
   const source = await one(db, "SELECT * FROM sources WHERE id = ?", id);
   if (!source) return notFound("source not found");
   const result = await dispatchDownload(env, {
@@ -114,6 +125,7 @@ async function sourceDownload(db, env, id) {
     kind: "download-source",
     refId: id,
     peerId: source.peer_id,
+    quiet: opts.quiet === true,
   });
   const status = result.ok ? "dispatched" : result.queued ? "queued" : "failed";
   await db.prepare("INSERT INTO runs (kind, ref_id, status, detail, started_at) VALUES ('download-source', ?, ?, ?, ?)")
@@ -368,7 +380,7 @@ async function sourcesRoute(db, env, id, mode, request) {
   }
   if (body.poll_minutes !== undefined) {
     sets.push("poll_minutes = ?");
-    vals.push(int(body.poll_minutes, "poll_minutes", { min: 5, max: 1440 }));
+    vals.push(int(body.poll_minutes, "poll_minutes", { min: 30, max: 1440 }));
   }
   if (body.visibility !== undefined) {
     sets.push("visibility = ?");
@@ -390,7 +402,7 @@ async function sourcesRoute(db, env, id, mode, request) {
         body.telegram_username.trim(),
         body.peer_id ? Number(body.peer_id) : null,
         body.active === undefined ? 1 : bool01(body.active, "active"),
-        body.poll_minutes ? Number(body.poll_minutes) : 30,
+        body.poll_minutes ? Number(body.poll_minutes) : 180,
         body.visibility || "public",
         nowIso(),
       )

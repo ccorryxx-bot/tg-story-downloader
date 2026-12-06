@@ -204,8 +204,8 @@ views.sources = async () => {
         el("input", { id: "src-user", name: "telegram_username", placeholder: "channelname", required: true, autocomplete: "off" })),
       el("div", { class: "field" }, lab("src-peer", "Peer id (optional)", "နံပါတ် ID (မဖြစ်မနေမလို)။ username ပြောင်းသွားလည်း ဆက်အလုပ်လုပ်တယ်"),
         el("input", { id: "src-peer", name: "peer_id", inputmode: "numeric", placeholder: "-1001234567890" })),
-      el("div", { class: "field" }, lab("src-poll", "Poll (minutes)", "story အသစ်ရှိမရှိ ဘယ်နှမိနစ်တစ်ခါ စစ်မလဲ (အနည်းဆုံး ၅)"),
-        el("input", { id: "src-poll", name: "poll_minutes", type: "number", min: "5", max: "1440", value: "30" })),
+      el("div", { class: "field" }, lab("src-poll", "Poll (minutes)", "story အသစ်ရှိမရှိ ဘယ်နှမိနစ်တစ်ခါ စစ်မလဲ (အနည်းဆုံး ၃၀)။ Story က ၂၄ နာရီပဲ ခံတာမို့ ၁၈၀ (၃ နာရီ) လောက် လုံလောက်တယ်၊ စစ်တိုင်း Actions ~၁ မိနစ် ကုန်တယ်"),
+        el("input", { id: "src-poll", name: "poll_minutes", type: "number", min: "30", max: "1440", value: "180" })),
       el("button", { class: "primary", type: "submit", text: "Add source" }),
     ),
   );
@@ -215,12 +215,12 @@ views.sources = async () => {
     const body = {
       telegram_username: form.telegram_username.value.replace(/^@/, ""),
       peer_id: form.peer_id.value || null,
-      poll_minutes: Number(form.poll_minutes.value) || 30,
+      poll_minutes: Number(form.poll_minutes.value) || 180,
     };
     const ok = await busy(submit, () => api("/sources", { method: "POST", body }).then(() => true));
     if (ok) {
       form.reset();
-      form.poll_minutes.value = "30";
+      form.poll_minutes.value = "180";
       showBanner("good", `Added @${body.telegram_username}`);
       render();
     }
