@@ -206,11 +206,6 @@ views.sources = async () => {
         el("input", { id: "src-peer", name: "peer_id", inputmode: "numeric", placeholder: "-1001234567890" })),
       el("div", { class: "field" }, lab("src-poll", "Poll (minutes)", "story အသစ်ရှိမရှိ ဘယ်နှမိနစ်တစ်ခါ စစ်မလဲ (အနည်းဆုံး ၅)"),
         el("input", { id: "src-poll", name: "poll_minutes", type: "number", min: "5", max: "1440", value: "30" })),
-      el("div", { class: "field" }, lab("src-vis", "Visibility", "Story ကို ဘယ်သူမြင်နိုင်လဲ — public=လူတိုင်း၊ contacts=ဆက်သွယ်ထားသူ၊ close friends=နီးစပ်သူ"),
-        el("select", { id: "src-vis", name: "visibility" },
-          el("option", { value: "public", text: "public" }),
-          el("option", { value: "contacts", text: "contacts" }),
-          el("option", { value: "close_friends", text: "close friends" }))),
       el("button", { class: "primary", type: "submit", text: "Add source" }),
     ),
   );
@@ -221,7 +216,6 @@ views.sources = async () => {
       telegram_username: form.telegram_username.value.replace(/^@/, ""),
       peer_id: form.peer_id.value || null,
       poll_minutes: Number(form.poll_minutes.value) || 30,
-      visibility: form.visibility.value,
     };
     const ok = await busy(submit, () => api("/sources", { method: "POST", body }).then(() => true));
     if (ok) {
@@ -255,7 +249,7 @@ function sourceCard(s) {
     el("div", { class: "item-head" },
       el("strong", { text: `@${s.telegram_username}` }),
       s.active ? pill("active", "ok") : pill("paused")),
-    el("p", { class: "meta", text: `${s.story_count} stories · every ${s.poll_minutes}m · ${s.visibility || "public"} · last polled ${when(s.last_polled_at)}` }),
+    el("p", { class: "meta", text: `${s.story_count} stories · every ${s.poll_minutes}m · last polled ${when(s.last_polled_at)}` }),
   );
   if (s.fail_streak) card.append(el("p", { class: "meta", text: `⚠ fail streak ${s.fail_streak}` }));
 
@@ -338,230 +332,151 @@ views.pools = async () => {
 };
 
 views.uploaders = async () => {
-  view.append(el("h1", { text: "Uploaders" }), lede("Accounts that post stories out. Cooldown keeps a story from repeating too soon.", "Story တင်မယ့် account တွေ။ Cooldown က story တစ်ခုကို မကြာခင် ပြန်မတင်အောင် တားတယ်"));
+  view.append(
+    el("h1", { text: "Uploaders" }),
+    lede(
+      "Accounts that post stories out. They come from the UPLOADER_SESSIONS GitHub secret.",
+      "Story တင်မယ့် account တွေ။ GitHub secret (UPLOADER_SESSIONS) ထဲက account တွေကို Sync နှိပ်ပြီး ဆွဲပြတာ၊ နာမည်ကို ကိုယ်တိုင် ရိုက်စရာ မလိုဘူး",
+    ),
+  );
+
+  const sync = el("button", { class: "primary", type: "button", text: "Sync accounts" });
+  sync.addEventListener("click", () =>
+    busy(sync, async () => {
+      const res = await api("/uploaders/sync", { method: "POST", body: {} });
+      showBanner(res.dispatch.ok ? "good" : "error",
+        res.dispatch.ok ? "Sync စတင်ပြီ — စက္ကန့် ၃၀ လောက်နေရင် Refresh နှိပ်ပါ" : res.dispatch.detail);
+    }));
+  const refresh = el("button", { type: "button", text: "Refresh" });
+  refresh.addEventListener("click", () => render());
+  view.append(
+    el("div", { class: "actions" }, sync, refresh),
+    hint("Account အသစ်ထည့်/ပြောင်းချင်ရင် GitHub secret UPLOADER_SESSIONS ကို ပြင်ပြီး Sync နှိပ်ပါ။ Account အသစ်တွေက paused နဲ့ စပါမယ်၊ ပြင်ဆင်ပြီးမှ active လုပ်ပါ"),
+  );
 
   let pools = [];
+  let schedules = [];
+  let items = [];
   try {
-    ({ items: pools } = await api("/pools"));
-  } catch (err) {
-    showBanner("error", err.message);
-  }
-
-  const form = el("form", { class: "card" },
-    el("div", { class: "row" },
-      el("div", { class: "field" }, lab("up-label", "Label", "တင်မယ့် account ရဲ့ နာမည်။ GitHub secret ထဲက label နဲ့ တူရမယ်"),
-        el("input", { id: "up-label", name: "label", required: true, autocomplete: "off" })),
-      el("div", { class: "field" }, lab("up-tg", "Telegram user id (optional)", "အဲဒီ account ရဲ့ နံပါတ် ID (မဖြစ်မနေမလို)"),
-        el("input", { id: "up-tg", name: "tg_user_id", inputmode: "numeric" })),
-      el("div", { class: "field" }, lab("up-cool", "Cooldown (days)", "story တစ်ခုကို ပြန်မတင်ခင် ဘယ်နှရက် စောင့်မလဲ"),
-        el("input", { id: "up-cool", name: "cooldown_days", type: "number", min: "0", max: "90", value: "7" })),
-      el("button", { class: "primary", type: "submit", text: "Add uploader" }),
-    ),
-  );
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const submit = form.querySelector("button");
-    const body = {
-      label: form.label.value,
-      tg_user_id: form.tg_user_id.value ? Number(form.tg_user_id.value) : null,
-      cooldown_days: Number(form.cooldown_days.value),
-    };
-    const ok = await busy(submit, () => api("/uploaders", { method: "POST", body }).then(() => true));
-    if (ok) {
-      form.reset();
-      form.cooldown_days.value = "7";
-      showBanner("good", `Added ${body.label}`);
-      render();
-    }
-  });
-  view.append(form);
-
-  let items;
-  try {
-    ({ items } = await api("/uploaders"));
+    [{ items: pools }, { items: schedules }, { items }] = await Promise.all([api("/pools"), api("/schedules"), api("/uploaders")]);
   } catch (err) {
     view.append(banner("error", err.message));
     return;
   }
   if (!items.length) {
-    view.append(empty("No uploaders yet."));
+    view.append(empty("Uploader မရှိသေးဘူး — Sync accounts နှိပ်ပါ။"));
     return;
   }
-
-  view.append(el("div", { class: "grid" }, items.map((u) => {
-    const card = el("div", { class: "card" },
-      el("div", { class: "item-head" }, el("strong", { text: u.label }), statusPill(u.status)),
-      el("p", { class: "meta", text: `cooldown ${u.cooldown_days}d · pools: ${u.pools || "none"}` }));
-
-    const statusSel = el("select", { class: "sm", "aria-label": `Status for ${u.label}` },
-      ["active", "cooldown", "paused"].map((s) => el("option", { value: s, text: s, selected: s === u.status })));
-    statusSel.addEventListener("change", () =>
-      busy(statusSel, () => api(`/uploaders/${u.id}`, { method: "PATCH", body: { status: statusSel.value } }).then(render)));
-
-    const poolSel = el("select", { class: "sm", "aria-label": `Pool link for ${u.label}`, multiple: true, size: "3" },
-      pools.map((p) => el("option", { value: String(p.id), text: p.name })));
-    const linked = new Set(items.find((x) => x.id === u.id)?.pools?.split(", ") || []);
-    for (const opt of poolSel.options) opt.selected = linked.has(opt.text);
-
-    const savePools = el("button", { class: "sm", type: "button", text: "Save pools" });
-    savePools.addEventListener("click", () =>
-      busy(savePools, async () => {
-        const chosen = [...poolSel.selectedOptions].map((o) => Number(o.value));
-        await api(`/uploaders/${u.id}/pools`, { method: "PUT", body: { pools: chosen } });
-        showBanner("good", `Pools updated for ${u.label}`);
-        render();
-      }));
-
-    const del = el("button", { class: "sm danger", type: "button", text: "Delete" });
-    del.addEventListener("click", () => {
-      if (!confirm(`Delete uploader ${u.label}?`)) return;
-      busy(del, () => api(`/uploaders/${u.id}`, { method: "DELETE" }).then(render));
-    });
-
-    card.append(el("div", { class: "row" }, el("div", { class: "field" }, lab(null, "Status", "active=တင်နေ · cooldown=ခဏနား · paused=ရပ်ထား"), statusSel)));
-    if (pools.length) {
-      card.append(el("div", { class: "field" }, lab(null, "Pools (multi-select)", "ဒီ account က ဘယ် pool တွေကနေ ယူတင်မလဲ (တစ်ခုထက်ပိုရွေးလို့ရ)"), poolSel));
-    }
-    card.append(el("div", { class: "actions" }, savePools, del));
-    return card;
-  })));
+  view.append(el("div", { class: "grid" },
+    items.map((u) => uploaderCard(u, pools, schedules.find((s) => s.uploader_id === u.id)))));
 };
 
-views.schedule = async () => {
-  view.append(el("h1", { text: "Schedule" }), lede("When each uploader posts, in their local timezone.", "Account တစ်ခုချင်းစီ ဘယ်အချိန်တွေမှာ တင်မလဲ (သူ့ဒေသအချိန်နဲ့)"));
+function sessionPill(u) {
+  if (u.secret_missing) return pill("secret ထဲမှာ မရှိ", "bad");
+  if (u.session_ok === 1) return pill("session ✓", "ok");
+  if (u.session_ok === 0) return pill("session ✗", "bad");
+  return pill("မစစ်ရသေး", "warn");
+}
 
-  let uploaders = [];
-  try {
-    ({ items: uploaders } = await api("/uploaders"));
-  } catch (err) {
-    showBanner("error", err.message);
-  }
+function uploaderCard(u, pools, sc) {
+  const title = u.username ? `@${u.username}` : u.label;
+  const card = el("div", { class: "card" });
+  card.append(
+    el("div", { class: "item-head" },
+      el("strong", { text: title }),
+      el("span", {}, statusPill(u.status), " ", sessionPill(u))),
+    el("p", { class: "meta", text: [
+      u.display_name,
+      `label: ${u.label}`,
+      u.tg_user_id ? `id ${u.tg_user_id}` : null,
+      u.checked_at ? `စစ်ထားတာ ${when(u.checked_at)}` : "Sync မလုပ်ရသေးဘူး",
+    ].filter(Boolean).join(" · ") }),
+  );
+  if (u.session_ok === 0 && u.session_error) card.append(el("p", { class: "meta", text: `⚠ ${u.session_error}` }));
+  if (sc && sc.last_error) card.append(el("p", { class: "meta", text: `⚠ schedule: ${sc.last_error}` }));
+  if (sc && sc.last_fired_at) card.append(el("p", { class: "meta", text: `နောက်ဆုံး queue ထည့်ခဲ့တာ ${when(sc.last_fired_at)}` }));
 
-  const times = [];
+  const field = (labelText, mm, input) => el("div", { class: "field" }, lab(null, labelText, mm), input);
 
-  const chips = el("div", { class: "chip-row" });
-  const timeInput = el("input", { type: "time", value: "09:00", "aria-label": "Add time" });
-  const addTime = el("button", { class: "sm", type: "button", text: "Add time" });
+  const status = el("select", {}, ["active", "cooldown", "paused"].map((v) =>
+    el("option", { value: v, text: v, selected: v === u.status })));
+  const cool = el("input", { type: "number", min: "0", max: "90", value: String(u.cooldown_days ?? 7) });
+  const vis = el("select", {}, [["public", "public"], ["contacts", "contacts"], ["close_friends", "close friends"]].map(([v, t]) =>
+    el("option", { value: v, text: t, selected: v === (u.post_visibility || "public") })));
+
+  const linked = new Set((u.pools || "").split(", ").filter(Boolean));
+  const poolSel = el("select", { multiple: true, size: String(Math.min(4, Math.max(2, pools.length))) },
+    pools.map((p) => el("option", { value: String(p.id), text: p.name, selected: linked.has(p.name) })));
+
+  const mode = el("select", {}, [["approve", "Approve first — အတည်ပြုမှ တင်"], ["auto", "Auto — အလိုအလျောက် တင်"]].map(([v, t]) =>
+    el("option", { value: v, text: t, selected: v === (sc ? sc.mode : "approve") })));
+  const tz = el("input", { value: sc ? sc.tz : "Asia/Yangon", autocomplete: "off" });
+
+  let times = sc ? [...(sc.times || JSON.parse(sc.times_local_json || "[]"))] : [];
+  const chips = el("div", { class: "chips" });
   const drawChips = () => {
-    chips.replaceChildren(
-      ...(times.length
-        ? times.map((t) => {
-            const remove = el("button", { type: "button", "aria-label": `Remove ${t}`, text: "×" });
-            remove.addEventListener("click", () => {
-              times.splice(times.indexOf(t), 1);
-              drawChips();
-            });
-            return el("span", { class: "chip" }, t, remove);
-          })
-        : [el("span", { class: "meta", text: "no times yet" })]),
-    );
+    chips.replaceChildren(...[
+      ...times.map((t) => {
+        const b = el("button", { class: "chip", type: "button", text: `${t} ✕`, title: "ဖယ်ရှားမယ်" });
+        b.addEventListener("click", () => {
+          times = times.filter((x) => x !== t);
+          drawChips();
+        });
+        return b;
+      }),
+      times.length ? null : el("span", { class: "meta", text: "အချိန် မထည့်ရသေးဘူး" }),
+    ].filter(Boolean));
   };
-  const pushTime = () => {
-    const t = timeInput.value;
-    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) return;
-    if (!times.includes(t)) times.push(t);
-    times.sort();
-    drawChips();
-  };
-  addTime.addEventListener("click", pushTime);
-  timeInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      pushTime();
-    }
-  });
   drawChips();
-
-  let mode = "approve";
-  const modeAuto = el("button", { type: "button", class: "sm", text: "Auto" });
-  const modeApprove = el("button", { type: "button", class: "sm on", text: "Approve first" });
-  const setMode = (value) => {
-    mode = value;
-    modeAuto.classList.toggle("on", value === "auto");
-    modeApprove.classList.toggle("on", value === "approve");
-  };
-  modeAuto.addEventListener("click", () => setMode("auto"));
-  modeApprove.addEventListener("click", () => setMode("approve"));
-
-  const form = el("form", { class: "card" },
-    el("div", { class: "row" },
-      el("div", { class: "field" }, lab("sch-up", "Uploader", "ဘယ် account အတွက် ဇယားလဲ"),
-        el("select", { id: "sch-up", name: "uploader_id", required: true },
-          el("option", { value: "", text: "— pick an uploader —" }),
-          uploaders.map((u) => el("option", { value: String(u.id), text: u.label })))),
-      el("div", { class: "field" }, lab("sch-tz", "Timezone", "မြန်မာအချိန်ဆို Asia/Yangon အတိုင်းထားပါ"),
-        el("input", { id: "sch-tz", name: "tz", value: "Asia/Yangon" })),
-      el("div", { class: "field" }, lab("sch-jit", "Jitter (seconds)", "သတ်မှတ်အချိန်ကို စက္ကန့်အနည်းငယ် ကျပန်းရွှေ့ပြီးတင် (လူတင်သလို ဖြစ်အောင်)"),
-        el("input", { id: "sch-jit", name: "jitter_seconds", type: "number", min: "0", max: "3600", value: "300" })),
-    ),
-    el("div", { class: "field" }, lab(null, "Times", "တစ်နေ့ ဘယ်အချိန်တွေမှာ တင်မလဲ — အချိန်ရွေးပြီး Add time နှိပ်ပါ"),
-      el("div", { class: "row" }, timeInput, addTime),
-      chips),
-    el("div", { class: "field" }, lab(null, "Mode", "Auto=အလိုအလျောက်တင် · Approve first=မတင်ခင် ကိုယ်တိုင်အတည်ပြုမှ တင်"), el("div", { class: "seg" }, modeAuto, modeApprove)),
-    el("div", { class: "actions" }, el("button", { class: "primary", type: "submit", text: "Create schedule" })),
-  );
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    if (!times.length) return showBanner("error", "Add at least one time");
-    const submit = form.querySelector("button");
-    const body = {
-      uploader_id: Number(form.uploader_id.value),
-      tz: form.tz.value,
-      jitter_seconds: Number(form.jitter_seconds.value) || 0,
-      mode,
-      times: [...times],
-    };
-    const ok = await busy(submit, () => api("/schedules", { method: "POST", body }).then(() => true));
-    if (ok) {
-      times.length = 0;
-      drawChips();
-      setMode("approve");
-      showBanner("good", "Schedule created");
-      render();
-    }
+  const timeIn = el("input", { type: "time" });
+  const addTime = el("button", { class: "sm", type: "button", text: "Add time" });
+  addTime.addEventListener("click", () => {
+    if (!timeIn.value || times.includes(timeIn.value)) return;
+    times = [...times, timeIn.value].sort();
+    timeIn.value = "";
+    drawChips();
   });
-  view.append(form);
 
-  let items;
-  try {
-    ({ items } = await api("/schedules"));
-  } catch (err) {
-    view.append(banner("error", err.message));
-    return;
-  }
-  if (!items.length) {
-    view.append(empty("No schedules yet."));
-    return;
-  }
+  card.append(
+    el("div", { class: "row" },
+      field("Status", "active=တင်နေ · cooldown=ခဏနား · paused=ရပ်ထား", status),
+      field("Cooldown (days)", "တင်ပြီးသား story ကို ဒီရက်အတွင်း ဒီ account က ပြန်မတင်ဘူး (0 = မတားဘူး)", cool),
+      field("Post visibility", "တင်တဲ့ story ကို ဘယ်သူမြင်စေမလဲ — public=လူတိုင်း၊ contacts=ဆက်သွယ်ထားသူ၊ close friends=နီးစပ်သူ", vis)),
+    pools.length
+      ? field("Pools (multi-select)", "ဒီ account က ဘယ် pool တွေကနေ story ယူတင်မလဲ (တစ်ခုထက်ပိုရွေးလို့ရ)", poolSel)
+      : hint("Pool မရှိသေးဘူး — Pools page မှာ pool အရင်ဆောက်ပါ"),
+    el("div", { class: "field" }, lab(null, "Posting times", "တစ်နေ့ ဘယ်အချိန်တွေမှာ တင်မလဲ — အချိန်ရွေးပြီး Add time နှိပ်ပါ"),
+      chips, el("div", { class: "actions" }, timeIn, addTime)),
+    el("div", { class: "row" },
+      field("Mode", "Approve first=Queue ထဲ ရောက်လာရင် ကိုယ်တိုင် Post now နှိပ်မှ တင်၊ Auto=အချိန်ရောက်ရင် ကိုယ်တိုင်တင်", mode),
+      field("Timezone", "မြန်မာအချိန်ဆို Asia/Yangon အတိုင်းထားပါ", tz)),
+  );
 
-  for (const s of items) {
-    const card = el("div", { class: "card" },
-      el("div", { class: "item-head" },
-        el("strong", { text: s.uploader_label || `uploader #${s.uploader_id}` }),
-        s.active ? pill("on", "ok") : pill("paused")),
-      el("p", { class: "meta", text: `${s.tz} · jitter ${s.jitter_seconds}s · ${s.posts_per_day}/day · next ${s.next_run_at ? "run " + when(s.next_run_at) : "unset"}` }),
-      el("div", { class: "chip-row" }, (s.times || []).map((t) => el("span", { class: "chip", text: t }))),
-    );
-
-    const autoBtn = el("button", { class: `sm ${s.mode === "auto" ? "primary" : ""}`, type: "button", text: "Auto" });
-    autoBtn.addEventListener("click", () =>
-      busy(autoBtn, () => api(`/schedules/${s.id}`, { method: "PATCH", body: { mode: "auto" } }).then(render)));
-    const approveBtn = el("button", { class: `sm ${s.mode === "approve" ? "primary" : ""}`, type: "button", text: "Approve first" });
-    approveBtn.addEventListener("click", () =>
-      busy(approveBtn, () => api(`/schedules/${s.id}`, { method: "PATCH", body: { mode: "approve" } }).then(render)));
-    const toggle = el("button", { class: "sm", type: "button", text: s.active ? "Pause" : "Resume" });
-    toggle.addEventListener("click", () =>
-      busy(toggle, () => api(`/schedules/${s.id}`, { method: "PATCH", body: { active: s.active ? 0 : 1 } }).then(render)));
-    const del = el("button", { class: "sm danger", type: "button", text: "Delete" });
-    del.addEventListener("click", () => {
-      if (!confirm("Delete this schedule?")) return;
-      busy(del, () => api(`/schedules/${s.id}`, { method: "DELETE" }).then(render));
-    });
-
-    card.append(el("div", { class: "actions" }, autoBtn, approveBtn, toggle, del));
-    view.append(card);
-  }
-};
+  const save = el("button", { class: "primary", type: "button", text: "Save" });
+  save.addEventListener("click", () =>
+    busy(save, async () => {
+      await api(`/uploaders/${u.id}`, { method: "PATCH", body: {
+        status: status.value,
+        cooldown_days: Number(cool.value) || 0,
+        post_visibility: vis.value,
+      } });
+      if (pools.length) {
+        await api(`/uploaders/${u.id}/pools`, { method: "PUT", body: { pools: [...poolSel.selectedOptions].map((o) => Number(o.value)) } });
+      }
+      const sbody = { times, mode: mode.value, tz: tz.value.trim() || "Asia/Yangon", active: times.length ? 1 : 0 };
+      if (sc) await api(`/schedules/${sc.id}`, { method: "PATCH", body: sbody });
+      else if (times.length) await api("/schedules", { method: "POST", body: { uploader_id: u.id, ...sbody } });
+      showBanner("good", `${title} သိမ်းပြီးပြီ`);
+      render();
+    }));
+  const del = el("button", { class: "sm danger", type: "button", text: "Delete" });
+  del.addEventListener("click", () => {
+    if (!confirm(`Delete uploader ${u.label}? (secret ထဲမှာ ရှိနေသေးရင် Sync နှိပ်ရင် ပြန်ပေါ်လာမယ်)`)) return;
+    busy(del, () => api(`/uploaders/${u.id}`, { method: "DELETE" }).then(render));
+  });
+  card.append(el("div", { class: "actions" }, save, del));
+  return card;
+}
 
 views.queue = async () => {
   view.append(el("h1", { text: "Queue" }), lede("Posts waiting on you. Post now, retry a failure, or skip it.", "တင်ဖို့ စောင့်နေတဲ့ post တွေ။ Post now=ချက်ချင်းတင်၊ Retry=ပြန်စမ်း၊ Skip=ကျော်"));

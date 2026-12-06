@@ -221,3 +221,9 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: upp
 .lede .mm { display: block; color: var(--muted); opacity: .85; font-size: 13px; line-height: 1.8; margin-top: 2px; }
 .nav-link small { display: block; font-size: 11px; font-weight: 400; color: var(--muted); line-height: 1.6; }
 @media (max-width: 720px) { .nav-link small { display: none; } }
+
+/* ── Uploader posting-time chips ─────────────────────── */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; align-items: center; }
+.chip { padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); background: transparent;
+        color: var(--text); font-size: 13px; cursor: pointer; }
+.chip:hover { border-color: var(--bad); color: var(--bad); }
