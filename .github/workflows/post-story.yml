@@ -10,7 +10,7 @@ on:
         description: "stories.id — media is streamed from that R2 object"
         required: true
       label:
-        description: "uploaders.label — picks UPLOADER_SESSION_<LABEL> (else _MAIN)"
+        description: "uploaders.label — the account to post from (uploader, uploader1, ... or a key of a JSON map)"
         required: true
       media_type:
         description: "video | photo"
@@ -51,9 +51,28 @@ jobs:
           UPLOADER_TG_API_ID: ${{ secrets.UPLOADER_TG_API_ID }}
           UPLOADER_TG_API_HASH: ${{ secrets.UPLOADER_TG_API_HASH }}
           UPLOADER_TG_STRING_SESSION: ${{ secrets.UPLOADER_TG_STRING_SESSION }}
-          # JSON map of label -> StringSession, e.g. {"@nwaenwae_suh":"1BVts..."}.
-          # Preferred for several accounts: no workflow edit per new uploader.
+          # Account 1. A bare StringSession (label "uploader") or a JSON map of
+          # label -> StringSession.
           UPLOADER_SESSIONS: ${{ secrets.UPLOADER_SESSIONS }}
+          # Extra uploader accounts: one secret group per Telegram account, each with its
+          # own api id/hash + session (see scripts/uploader_accounts.py). Listed by name on
+          # purpose: `toJSON(secrets)` would hand EVERY repo secret to this step.
+          # Need a 6th account? Add UPLOADER6_* here, in the other workflow and in GROUPS.
+          UPLOADER1_SESSIONS: ${{ secrets.UPLOADER1_SESSIONS }}
+          UPLOADER1_TG_API_ID: ${{ secrets.UPLOADER1_TG_API_ID }}
+          UPLOADER1_TG_API_HASH: ${{ secrets.UPLOADER1_TG_API_HASH }}
+          UPLOADER2_SESSIONS: ${{ secrets.UPLOADER2_SESSIONS }}
+          UPLOADER2_TG_API_ID: ${{ secrets.UPLOADER2_TG_API_ID }}
+          UPLOADER2_TG_API_HASH: ${{ secrets.UPLOADER2_TG_API_HASH }}
+          UPLOADER3_SESSIONS: ${{ secrets.UPLOADER3_SESSIONS }}
+          UPLOADER3_TG_API_ID: ${{ secrets.UPLOADER3_TG_API_ID }}
+          UPLOADER3_TG_API_HASH: ${{ secrets.UPLOADER3_TG_API_HASH }}
+          UPLOADER4_SESSIONS: ${{ secrets.UPLOADER4_SESSIONS }}
+          UPLOADER4_TG_API_ID: ${{ secrets.UPLOADER4_TG_API_ID }}
+          UPLOADER4_TG_API_HASH: ${{ secrets.UPLOADER4_TG_API_HASH }}
+          UPLOADER5_SESSIONS: ${{ secrets.UPLOADER5_SESSIONS }}
+          UPLOADER5_TG_API_ID: ${{ secrets.UPLOADER5_TG_API_ID }}
+          UPLOADER5_TG_API_HASH: ${{ secrets.UPLOADER5_TG_API_HASH }}
           # Single-account alternative, keyed by the slugified label.
           UPLOADER_SESSION_MAIN: ${{ secrets.UPLOADER_SESSION_MAIN }}
           MASTER_BOT_TOKEN: ${{ secrets.MASTER_BOT_TOKEN }}

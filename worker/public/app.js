@@ -335,8 +335,8 @@ views.uploaders = async () => {
   view.append(
     el("h1", { text: "Uploaders" }),
     lede(
-      "Accounts that post stories out. They come from the UPLOADER_SESSIONS GitHub secret.",
-      "Story တင်မယ့် account တွေ။ GitHub secret (UPLOADER_SESSIONS) ထဲက account တွေကို Sync နှိပ်ပြီး ဆွဲပြတာ၊ နာမည်ကို ကိုယ်တိုင် ရိုက်စရာ မလိုဘူး",
+      "Accounts that post stories out. They come from the UPLOADER_* / UPLOADER1_* ... GitHub secret groups.",
+      "Story တင်မယ့် account တွေ။ GitHub secret (UPLOADER_*, UPLOADER1_* ...) ထဲက account တွေကို Sync နှိပ်ပြီး ဆွဲပြတာ၊ နာမည်ကို ကိုယ်တိုင် ရိုက်စရာ မလိုဘူး",
     ),
   );
 
@@ -351,7 +351,7 @@ views.uploaders = async () => {
   refresh.addEventListener("click", () => render());
   view.append(
     el("div", { class: "actions" }, sync, refresh),
-    hint("Account အသစ်ထည့်/ပြောင်းချင်ရင် GitHub secret UPLOADER_SESSIONS ကို ပြင်ပြီး Sync နှိပ်ပါ။ Account အသစ်တွေက paused နဲ့ စပါမယ်၊ ပြင်ဆင်ပြီးမှ active လုပ်ပါ"),
+    hint("Account အသစ်ထည့်/ပြောင်းချင်ရင် GitHub secret (UPLOADER_*, UPLOADER1_* ...) ကို ပြင်ပြီး Sync နှိပ်ပါ။ Account အသစ်တွေက paused နဲ့ စပါမယ်၊ ပြင်ဆင်ပြီးမှ active လုပ်ပါ"),
   );
 
   let pools = [];

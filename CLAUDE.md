@@ -5,7 +5,7 @@ Add a row BEFORE you start editing, remove it in the push that finishes the work
 
 | Area | Who / session | Since | Notes |
 |------|---------------|-------|-------|
-| uploader secrets (scripts/sync_uploaders.py, post_story.py, sync/post workflows, app.js hints) | Claude (chat session, 2026-12-07) | 2026-12-07 | read UPLOADER*/UPLOADER1* env groups, per-account api creds |
+| _(none)_ | | | |
 
 ## Rules that exist because they were broken once
 - **Pull first, push always.** A push to `main` auto-deploys the Worker (Cloudflare Workers Builds, ~40 s) and
@@ -23,9 +23,13 @@ Add a row BEFORE you start editing, remove it in the push that finishes the work
 - `scripts/` + `.github/workflows/` — Telethon runners, started by the Worker through `workflow_dispatch`:
   `download_story.py` (source -> R2), `post_story.py` (R2 -> story), `sync_uploaders.py` (who is in the secret).
 - Flow: Source --poll--> stories (R2) --pool--> Uploader --schedule slot--> Queue post --Post now / auto--> posted.
-- Uploader accounts come from the GitHub secret `UPLOADER_SESSIONS` (JSON `{"label": "session"}`).
-  Dashboard "Sync accounts" runs `sync-uploaders.yml`; new accounts start `paused`; the scheduler only posts for
-  `active` uploaders whose `session_ok = 1`.
+- Uploader accounts come from GitHub secret groups, one per Telegram account, each with its own api id/hash:
+  `UPLOADER_*` (label `uploader`), `UPLOADER1_*` (label `uploader1`) ... `UPLOADER5_*`. `*_SESSIONS` is a bare
+  session or a JSON map `{"label": "session"}`. Logic + tests in `scripts/uploader_accounts.py`; both workflows
+  list the groups by name (never `toJSON(secrets)`). Dashboard "Sync accounts" runs `sync-uploaders.yml`; new
+  accounts start `paused`; the scheduler only posts for `active` uploaders whose `session_ok = 1`.
+- The uploader **label** picks the account at post time. A label that matches no secret makes the post FAIL on
+  purpose (never fall back to another account: that would post from the wrong one).
 - Cooldown = the same uploader will not post the same story again within N days.
 - Only one source download / one post is dispatched per cron tick, and sync never overlaps a post: GitHub keeps just
   one pending run per concurrency group, and a Telegram session must not be open from two runners at once.

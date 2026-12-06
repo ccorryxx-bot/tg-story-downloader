@@ -1,9 +1,16 @@
 """Post one stored story from R2 as a story, using an uploader account.
 
-The uploader session is picked by label: `UPLOADER_SESSION_<LABEL>` (upper
-cased), then `UPLOADER_SESSION_MAIN` (one-account default, whatever the label),
-then `UPLOADER_TG_STRING_SESSION`. That keeps uploader and downloader accounts
-separate — the downloader throwaway in `TG_STRING_SESSION` is never used to post.
+The account is picked by the `label` input, which is the label the Worker
+stored when "Sync accounts" ran (see uploader_accounts.py): `uploader`,
+`uploader1`, ... for the UPLOADER_* / UPLOADER1_* secret groups, or the keys of
+a JSON map. Each account is used with its own api id/hash. If the label matches
+nothing this run FAILS instead of falling back to some other account, so a
+story can never go out from the wrong account.
+
+Only when no UPLOADER*_SESSIONS secret exists at all does the old single-account
+chain apply: `UPLOADER_SESSION_<LABEL>`, `UPLOADER_SESSION_MAIN`, then
+`UPLOADER_TG_STRING_SESSION`. The downloader throwaway in `TG_STRING_SESSION` is
+never used to post.
 
 Result is reported back to the Worker so the queue row leaves `posting`.
 """
@@ -12,11 +19,12 @@ import os
 import re
 import sys
 import asyncio
-import json
 import requests
 from telethon.sync import TelegramClient
 from telethon.sessions import StringSession
 from telethon import functions, types
+
+from uploader_accounts import discover, find
 
 
 POST_ID      = os.environ.get("POST_ID", "").strip()
@@ -65,63 +73,42 @@ def label_slug(label):
     return re.sub(r"[^A-Za-z0-9]+", "_", label).strip("_").upper()
 
 
-def session_secret():
-    """Resolve the session for this uploader label.
-
-    Order: UPLOADER_SESSIONS JSON map, then UPLOADER_SESSION_<SLUG>, then
-    UPLOADER_SESSION_MAIN, then the generic UPLOADER_TG_STRING_SESSION. The JSON
-    map is the practical one for several accounts, since a label like
-    "@nwaenwae_suh" is not a legal secret name and would otherwise need a
-    workflow edit per account. A one-entry map is used for any label, so a
-    single account does not have to match its key to the label.
-    """
+def legacy_credentials():
+    """Old single-account chain, used only when no UPLOADER*_SESSIONS secret exists."""
+    api_id = os.environ.get("UPLOADER_TG_API_ID", "").strip()
+    api_hash = os.environ.get("UPLOADER_TG_API_HASH", "").strip()
     slug = label_slug(LABEL) if LABEL else ""
-    raw = os.environ.get("UPLOADER_SESSIONS", "").strip()
-    if raw and LABEL:
-        try:
-            sessions = json.loads(raw)
-        except ValueError:
-            print("[WARN] UPLOADER_SESSIONS is not valid JSON", flush=True)
-            sessions = {}
-        if isinstance(sessions, dict):
-            for key in (LABEL, LABEL.lower(), slug, slug.lower()):
-                value = (sessions.get(key) or "").strip()
-                if value:
-                    print(f"[INFO] using UPLOADER_SESSIONS[{key}]", flush=True)
-                    return value
-            single = [str(v).strip() for v in sessions.values() if str(v).strip()]
-            if len(single) == 1:
-                keys = ", ".join(sessions)
-                print(
-                    f"[WARN] UPLOADER_SESSIONS has one entry ({keys}) and no key "
-                    f"matches label {LABEL!r}; using it",
-                    flush=True,
-                )
-                return single[0]
-    if slug and slug != "MAIN":
-        key = f"UPLOADER_SESSION_{slug}"
+    keys = ([f"UPLOADER_SESSION_{slug}"] if slug and slug != "MAIN" else []) + [
+        "UPLOADER_SESSION_MAIN",
+        "UPLOADER_TG_STRING_SESSION",
+    ]
+    for key in keys:
         value = os.environ.get(key, "").strip()
         if value:
             print(f"[INFO] using {key}", flush=True)
-            return value
-    value = os.environ.get("UPLOADER_SESSION_MAIN", "").strip()
-    if value:
-        print("[INFO] using UPLOADER_SESSION_MAIN", flush=True)
-        return value
-    value = os.environ.get("UPLOADER_TG_STRING_SESSION", "").strip()
-    if value:
-        print("[INFO] using UPLOADER_TG_STRING_SESSION", flush=True)
-    return value
+            if not (api_id and api_hash):
+                fail("UPLOADER_TG_API_ID / UPLOADER_TG_API_HASH missing")
+            return api_id, api_hash, value
+    fail(f"uploader credentials missing for label {LABEL!r} (looked in {', '.join(keys)})")
 
 
-def credential_sources():
-    """Human list of every place a session could have come from."""
-    slug = label_slug(LABEL) if LABEL else ""
-    seen = [f"UPLOADER_SESSIONS[{LABEL!r}]"]
-    if slug and slug != "MAIN":
-        seen.append(f"UPLOADER_SESSION_{slug}")
-    seen += ["UPLOADER_SESSION_MAIN", "UPLOADER_TG_STRING_SESSION"]
-    return seen
+def resolve_credentials():
+    """Return (api_id, api_hash, session) for LABEL, or fail. Never guesses an account."""
+    accounts, problems = discover()
+    if not accounts and not problems:
+        return legacy_credentials()
+    account = find(accounts, LABEL)
+    if account:
+        print(f"[INFO] using uploader account {account.label!r} ({account.origin})", flush=True)
+        return account.api_id, account.api_hash, account.session
+    broken = next((p for p in problems if p["label"].lower() == LABEL.lower()), None)
+    if broken:
+        fail(f"uploader {LABEL!r} cannot be used: {broken['error']}")
+    known = ", ".join(a.label for a in accounts) or "none"
+    fail(
+        f"no uploader account with label {LABEL!r} in the secrets (known labels: {known}). "
+        "Run Sync accounts on the dashboard."
+    )
 
 
 async def main():
@@ -130,23 +117,7 @@ async def main():
     if not (INGEST_URL and INGEST_SECRET):
         fail("INGEST_URL / INGEST_SECRET not configured")
 
-    api_id = os.environ.get("UPLOADER_TG_API_ID", "").strip()
-    api_hash = os.environ.get("UPLOADER_TG_API_HASH", "").strip()
-    session = session_secret()
-    if not (api_id and api_hash and session):
-        missing = [
-            name
-            for name, value in (
-                ("UPLOADER_TG_API_ID", api_id),
-                ("UPLOADER_TG_API_HASH", api_hash),
-                ("session", session),
-            )
-            if not value
-        ]
-        fail(
-            f"uploader credentials missing for label {LABEL!r} "
-            f"(missing: {', '.join(missing)}; looked in {', '.join(credential_sources())})"
-        )
+    api_id, api_hash, session = resolve_credentials()
 
     # The media lives in R2; stream it down one file at a time. The extension
     # matters — without a video one Telegram treats the story as a document.

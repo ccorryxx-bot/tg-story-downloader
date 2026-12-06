@@ -48,19 +48,25 @@ Telegram send stays the delivery path.
 - `TG_API_ID`, `TG_API_HASH`, `TG_STRING_SESSION` — Telethon user session
 - `MASTER_BOT_TOKEN` — Telegram bot token
 - `INGEST_SECRET` — shared with the Worker; authenticates the R2 upload
-- `UPLOADER_TG_API_ID`, `UPLOADER_TG_API_HASH` — app credentials used for
-  posting (keep them separate from `TG_API_*` so the downloader throwaway can
-  never post)
-- `UPLOADER_TG_STRING_SESSION` — fallback session for every uploader
-- `UPLOADER_SESSIONS` — JSON map of label → StringSession, e.g.
-  `{"@nwaenwae_suh":"1BVts..."}`. Preferred with several accounts: no workflow
-  edit needed when adding one.
-- `UPLOADER_SESSION_<SLUG>` — single-account alternative, label slugified
-  (non-alphanumerics → `_`, upper-cased: `acct-alpha` → `UPLOADER_SESSION_ACCT_ALPHA`,
-  `@nwaenwae_suh` → `UPLOADER_SESSION_NWAENWAE_SUH`). Needs a matching env line
-  in `.github/workflows/post-story.yml`.
-Resolution order is `UPLOADER_SESSIONS` → `UPLOADER_SESSION_<SLUG>` → the
-fallback, so a missing key only breaks the labels it was meant to cover.
+- **Uploader accounts — one secret group per Telegram account** (keep them
+  separate from `TG_API_*` so the downloader throwaway can never post):
+
+  | Group | Secrets | Label |
+  |-------|---------|-------|
+  | account 1 | `UPLOADER_SESSIONS`, `UPLOADER_TG_API_ID`, `UPLOADER_TG_API_HASH` | `uploader` |
+  | account 2 | `UPLOADER1_SESSIONS`, `UPLOADER1_TG_API_ID`, `UPLOADER1_TG_API_HASH` | `uploader1` |
+  | accounts 3-6 | `UPLOADER2_*` ... `UPLOADER5_*` | `uploader2` ... |
+
+  `*_SESSIONS` holds a bare StringSession (label = the group label above) **or**
+  a JSON map `{"my-label": "1BVts..."}` (labels = the keys). A group without its
+  own `*_TG_API_ID/HASH` pair uses the `UPLOADER_TG_API_*` pair; a pair is never
+  mixed. Logic: `scripts/uploader_accounts.py` (tests: `python -m unittest discover -s scripts`).
+  A 7th group needs `UPLOADER6_*` added to both uploader workflows and `GROUPS`.
+- The **label** is what the dashboard stores per uploader and what Post Story
+  receives to pick the account. If a label matches no secret the post FAILS
+  (it never falls back to another account). Run "Sync accounts" after changing secrets.
+- Legacy single-account chain, used only when no `UPLOADER*_SESSIONS` secret exists:
+  `UPLOADER_SESSION_<SLUG>` → `UPLOADER_SESSION_MAIN` → `UPLOADER_TG_STRING_SESSION`.
 
 **Cloudflare Worker secrets** (`wrangler secret put <name>`, from `worker/`):
 - `MASTER_BOT_TOKEN` — same bot token

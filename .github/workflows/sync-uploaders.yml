@@ -1,7 +1,8 @@
 name: Sync Uploaders
 
-# Dashboard "Sync accounts" button dispatches this. It reads UPLOADER_SESSIONS,
-# checks each session, and reports account names (never the sessions) back.
+# Dashboard "Sync accounts" button dispatches this. It reads the UPLOADER_* /
+# UPLOADER1_* ... secret groups, checks each session with that account's own
+# api id/hash, and reports account names (never the sessions) back.
 on:
   workflow_dispatch:
 
@@ -30,6 +31,25 @@ jobs:
           UPLOADER_TG_API_ID: ${{ secrets.UPLOADER_TG_API_ID }}
           UPLOADER_TG_API_HASH: ${{ secrets.UPLOADER_TG_API_HASH }}
           UPLOADER_SESSIONS: ${{ secrets.UPLOADER_SESSIONS }}
+          # Extra uploader accounts: one secret group per Telegram account, each with its
+          # own api id/hash + session (see scripts/uploader_accounts.py). Listed by name on
+          # purpose: `toJSON(secrets)` would hand EVERY repo secret to this step.
+          # Need a 6th account? Add UPLOADER6_* here, in the other workflow and in GROUPS.
+          UPLOADER1_SESSIONS: ${{ secrets.UPLOADER1_SESSIONS }}
+          UPLOADER1_TG_API_ID: ${{ secrets.UPLOADER1_TG_API_ID }}
+          UPLOADER1_TG_API_HASH: ${{ secrets.UPLOADER1_TG_API_HASH }}
+          UPLOADER2_SESSIONS: ${{ secrets.UPLOADER2_SESSIONS }}
+          UPLOADER2_TG_API_ID: ${{ secrets.UPLOADER2_TG_API_ID }}
+          UPLOADER2_TG_API_HASH: ${{ secrets.UPLOADER2_TG_API_HASH }}
+          UPLOADER3_SESSIONS: ${{ secrets.UPLOADER3_SESSIONS }}
+          UPLOADER3_TG_API_ID: ${{ secrets.UPLOADER3_TG_API_ID }}
+          UPLOADER3_TG_API_HASH: ${{ secrets.UPLOADER3_TG_API_HASH }}
+          UPLOADER4_SESSIONS: ${{ secrets.UPLOADER4_SESSIONS }}
+          UPLOADER4_TG_API_ID: ${{ secrets.UPLOADER4_TG_API_ID }}
+          UPLOADER4_TG_API_HASH: ${{ secrets.UPLOADER4_TG_API_HASH }}
+          UPLOADER5_SESSIONS: ${{ secrets.UPLOADER5_SESSIONS }}
+          UPLOADER5_TG_API_ID: ${{ secrets.UPLOADER5_TG_API_ID }}
+          UPLOADER5_TG_API_HASH: ${{ secrets.UPLOADER5_TG_API_HASH }}
           INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
           INGEST_URL: https://tg-story-downloader.ccorryxx.workers.dev
         run: python scripts/sync_uploaders.py

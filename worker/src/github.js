@@ -70,8 +70,8 @@ export async function dispatchDownload(env, { storyLink, chatId, kind, refId, pe
   return dispatch(env, WORKFLOW_FILE, inputs);
 }
 
-// Post one stored story from the uploader whose label matches the session
-// secret `UPLOADER_SESSION_<LABEL>` in the repo.
+// Post one stored story from the uploader account whose label (uploader,
+// uploader1, ... or a JSON-map key) the runner finds in the UPLOADER*_ secrets.
 export async function dispatchPost(env, { postId, storyId, label, mediaType, chatId, visibility }) {
   if (env.DISPATCH_ENABLED !== "true") {
     return {
@@ -94,7 +94,7 @@ export async function dispatchPost(env, { postId, storyId, label, mediaType, cha
   });
 }
 
-// Ask the runner to check every session in UPLOADER_SESSIONS and report who
+// Ask the runner to check every session in the UPLOADER*_ secrets and report who
 // each account is back to /api/ingest/uploaders. No inputs, no secrets sent.
 export async function dispatchSync(env) {
   if (env.DISPATCH_ENABLED !== "true") {
