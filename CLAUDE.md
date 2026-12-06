@@ -5,7 +5,7 @@ Add a row BEFORE you start editing, remove it in the push that finishes the work
 
 | Area | Who / session | Since | Notes |
 |------|---------------|-------|-------|
-| _(none)_ | | | |
+| uploaders story_hours + pool-per-source (migration 0005, api.js pools/uploaders, app.js pools+uploader card, post workflow/script, downloader source name) | Claude (chat session, 2026-12-07) | 2026-12-07 | pool label = source display name or @username; 6/12/24/48h per uploader |
 
 ## Rules that exist because they were broken once
 - **Pull first, push always.** A push to `main` auto-deploys the Worker (Cloudflare Workers Builds, ~40 s) and
