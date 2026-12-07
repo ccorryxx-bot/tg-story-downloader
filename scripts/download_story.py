@@ -132,6 +132,32 @@ def send_photo(local_path, caption=""):
     return r.status_code == 200
 
 
+def entity_display_name(entity):
+    """Telegram name of a user (first + last) or of a channel/chat (title)."""
+    name = getattr(entity, "title", None) or " ".join(
+        x for x in (getattr(entity, "first_name", None), getattr(entity, "last_name", None)) if x
+    )
+    return (name or "").strip()[:120]
+
+
+def report_source_name(name):
+    """Tell the Worker this source's Telegram name (the Pools page shows it).
+    Best effort: any failure just leaves the @username as the label."""
+    if not (name and ingest_ready()):
+        return
+    try:
+        r = requests.post(
+            f"{INGEST_URL}/api/ingest/source/{SOURCE_ID}/name",
+            json={"name": name},
+            headers={"x-ingest-secret": INGEST_SECRET},
+            timeout=20,
+        )
+        if r.status_code != 200:
+            print(f"[WARN] source name: HTTP {r.status_code}", flush=True)
+    except Exception as e:
+        print(f"[WARN] source name: {type(e).__name__}", flush=True)
+
+
 async def resolve_peer(client, source):
     """Turn the source into an input entity Telethon can actually use.
 
@@ -146,6 +172,7 @@ async def resolve_peer(client, source):
                 functions.contacts.ResolveUsernameRequest(username=source.username.lstrip("@"))
             )
             for entity in list(found.chats or []) + list(found.users or []):
+                report_source_name(entity_display_name(entity))
                 return utils.get_input_peer(entity)
             print("[WARN] resolve returned no entity", flush=True)
         except Exception as e:

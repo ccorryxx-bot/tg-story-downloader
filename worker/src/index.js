@@ -67,6 +67,8 @@ function guarded(handler) {
     try {
       return await handler(request, env, url);
     } catch (e) {
+      // `bad()` returns a ready JSON Response and most call sites `throw` it.
+      if (e instanceof Response) return e;
       const status = Number(e && e.status) || 500;
       if (status === 500) console.log("API ERROR", e && e.stack, "\nMESSAGE:", e && e.message);
       return json({ error: status === 500 ? String(e && e.message) : String(e.message) }, status);

@@ -273,61 +273,55 @@ function sourceCard(s) {
 }
 
 views.pools = async () => {
-  view.append(el("h1", { text: "Pools" }), lede("Named story buckets a source feeds into.", "ဆွဲထားတဲ့ story တွေကို အုပ်စုခွဲထားတဲ့ ပုံးတွေ။ Source က pool ထဲကို story ထည့်ပေးတယ်"));
-
-  let sources = [];
-  try {
-    ({ items: sources } = await api("/sources"));
-  } catch (err) {
-    showBanner("error", err.message);
-  }
-
-  const form = el("form", { class: "card" },
-    el("div", { class: "row" },
-      el("div", { class: "field" }, lab("pool-name", "Pool name", "story အုပ်စုအမည် (ဥပမာ - funny, news)"),
-        el("input", { id: "pool-name", name: "name", required: true, autocomplete: "off" })),
-      el("div", { class: "field" }, lab("pool-src", "Source", "ဒီ pool ထဲကို ဘယ် source က story တွေ ဝင်လာမလဲ"),
-        el("select", { id: "pool-src", name: "source_id" },
-          el("option", { value: "", text: "— any source —" }),
-          sources.map((s) => el("option", { value: String(s.id), text: `@${s.telegram_username}` })))),
-      el("button", { class: "primary", type: "submit", text: "Add pool" }),
-    ),
-  );
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const submit = form.querySelector("button");
-    const body = { name: form.name.value, source_id: form.source_id.value ? Number(form.source_id.value) : null };
-    const ok = await busy(submit, () => api("/pools", { method: "POST", body }).then(() => true));
-    if (ok) {
-      form.reset();
-      showBanner("good", `Added pool ${body.name}`);
-      render();
-    }
-  });
-  view.append(form);
+  view.append(el("h1", { text: "Pools" }), lede("One pool = one source account's stories. Uploaders pick from these.", "Pool တစ်ခု = source account တစ်ခုရဲ့ story အားလုံး။ Source ထည့်ရင် pool အလိုအလျောက်ပေါ်ပြီး Uploader က ဒီနာမည်တွေကနေ ရွေးတင်မယ်"));
 
   let items;
+  let sources = [];
   try {
-    ({ items } = await api("/pools"));
+    [{ items }, { items: sources }] = await Promise.all([api("/pools"), api("/sources")]);
   } catch (err) {
     view.append(banner("error", err.message));
     return;
   }
+
+  // Sources always get a pool on creation; this only matters for one whose pool was deleted.
+  const taken = new Set(items.map((p) => p.source_id));
+  const free = sources.filter((s) => !taken.has(s.id));
+  if (free.length) {
+    const form = el("form", { class: "card" },
+      el("div", { class: "row" },
+        el("div", { class: "field" }, lab("pool-src", "Source", "Pool မရှိတဲ့ source — ရွေးပြီး Add pool နှိပ်ပါ"),
+          el("select", { id: "pool-src", name: "source_id", required: true },
+            free.map((s) => el("option", { value: String(s.id), text: s.display_name || `@${s.telegram_username}` })))),
+        el("button", { class: "primary", type: "submit", text: "Add pool" })));
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const submit = form.querySelector("button");
+      const ok = await busy(submit, () => api("/pools", { method: "POST", body: { source_id: Number(form.source_id.value) } }).then(() => true));
+      if (ok) {
+        showBanner("good", "Pool ထည့်ပြီးပြီ");
+        render();
+      }
+    });
+    view.append(form);
+  }
+
   view.append(
     items.length
       ? el("div", { class: "grid" }, items.map((p) => {
+          const meta = [p.telegram_username ? `@${p.telegram_username}` : "source မချိတ်ထားဘူး", `${p.story_count ?? 0} stories`].join(" · ");
           const card = el("div", { class: "card" },
-            el("div", { class: "item-head" }, el("strong", { text: p.name }), pill(`${p.uploader_count} uploaders`)),
-            el("p", { class: "meta", text: p.telegram_username ? `source @${p.telegram_username}` : "no source bound" }));
+            el("div", { class: "item-head" }, el("strong", { text: p.label || p.name }), pill(`${p.uploader_count} uploaders`)),
+            el("p", { class: "meta", text: meta }));
           const del = el("button", { class: "sm danger", type: "button", text: "Delete" });
           del.addEventListener("click", () => {
-            if (!confirm(`Delete pool ${p.name}?`)) return;
+            if (!confirm(`Delete pool ${p.label || p.name}?`)) return;
             busy(del, () => api(`/pools/${p.id}`, { method: "DELETE" }).then(render));
           });
           card.append(el("div", { class: "actions" }, del));
           return card;
         }))
-      : empty("No pools yet."),
+      : empty("Pool မရှိသေးဘူး — Sources page မှာ source ထည့်ပါ၊ pool အလိုအလျောက်ပေါ်လာမယ်။"),
   );
 };
 
@@ -419,11 +413,14 @@ function uploaderCard(u, pools, sc, extra = []) {
   card.append(
     el("div", { class: "item-head" },
       el("strong", { text: title }),
-      el("span", {}, statusPill(u.status), " ", sessionPill(u))),
+      el("span", {}, statusPill(u.status), " ", sessionPill(u), u.is_premium === 1 ? el("span", {}, " ", pill("⭐ Premium", "ok")) : null)),
     el("p", { class: "meta", text: [u.username ? `@${u.username}` : "username မရှိ", u.tg_user_id ? `id ${u.tg_user_id}` : null].filter(Boolean).join(" · ") }),
     el("p", { class: "meta", text: `secret key: ${u.label} · ${u.checked_at ? `စစ်ထားတာ ${when(u.checked_at)}` : "Sync မလုပ်ရသေးဘူး"}` }),
   );
   if (extra.length) card.append(el("p", { class: "meta", text: `⚠ ဒီ account ကို key ထပ်ညွှန်နေတယ်: ${extra.map((x) => x.label).join(", ")}` }));
+  if (u.is_premium === 0 && (u.story_hours ?? 12) !== 24) {
+    card.append(el("p", { class: "meta", text: "⚠ Premium မဟုတ်တဲ့ account ဖြစ်နေတယ် — 24 နာရီမဟုတ်တဲ့ အချိန်တွေက Premium လိုနိုင်တယ်၊ post မအောင်ရင် 24 ပြန်ထားပါ" }));
+  }
   if (u.session_ok === 0 && u.session_error) card.append(el("p", { class: "meta", text: `⚠ ${u.session_error}` }));
   if (sc && sc.last_error) card.append(el("p", { class: "meta", text: `⚠ schedule: ${sc.last_error}` }));
   if (sc && sc.last_fired_at) card.append(el("p", { class: "meta", text: `နောက်ဆုံး queue ထည့်ခဲ့တာ ${when(sc.last_fired_at)}` }));
@@ -436,9 +433,13 @@ function uploaderCard(u, pools, sc, extra = []) {
   const vis = el("select", {}, [["public", "public"], ["contacts", "contacts"], ["close_friends", "close friends"]].map(([v, t]) =>
     el("option", { value: v, text: t, selected: v === (u.post_visibility || "public") })));
 
-  const linked = new Set((u.pools || "").split(", ").filter(Boolean));
+  const hours = el("select", {}, [6, 12, 24, 48].map((h) =>
+    el("option", { value: String(h), text: `${h} နာရီ`, selected: h === (u.story_hours ?? 12) })));
+
+  // Pools are shown by their source account's name (Telegram name, else @username).
+  const linked = new Set(String(u.pool_ids || "").split(",").filter(Boolean));
   const poolSel = el("select", { multiple: true, size: String(Math.min(4, Math.max(2, pools.length))) },
-    pools.map((p) => el("option", { value: String(p.id), text: p.name, selected: linked.has(p.name) })));
+    pools.map((p) => el("option", { value: String(p.id), text: p.label || p.name, selected: linked.has(String(p.id)) })));
 
   const mode = el("select", {}, [["approve", "Approve first — အတည်ပြုမှ တင်"], ["auto", "Auto — အလိုအလျောက် တင်"]].map(([v, t]) =>
     el("option", { value: v, text: t, selected: v === (sc ? sc.mode : "approve") })));
@@ -473,10 +474,11 @@ function uploaderCard(u, pools, sc, extra = []) {
     el("div", { class: "row" },
       field("Status", "active=တင်နေ · cooldown=ခဏနား · paused=ရပ်ထား", status),
       field("Cooldown (days)", "တင်ပြီးသား story ကို ဒီရက်အတွင်း ဒီ account က ပြန်မတင်ဘူး (0 = မတားဘူး)", cool),
-      field("Post visibility", "တင်တဲ့ story ကို ဘယ်သူမြင်စေမလဲ — public=လူတိုင်း၊ contacts=ဆက်သွယ်ထားသူ၊ close friends=နီးစပ်သူ", vis)),
+      field("Post visibility", "တင်တဲ့ story ကို ဘယ်သူမြင်စေမလဲ — public=လူတိုင်း၊ contacts=ဆက်သွယ်ထားသူ၊ close friends=နီးစပ်သူ", vis),
+      field("Story duration (hours)", "တင်ပြီး story ကို ဘယ်နနာရီ ထားမလဲ — 6 / 12 / 24 / 48 (default 12၊ Premium account ဖြစ်ရမယ်)", hours)),
     pools.length
-      ? field("Pools (multi-select)", "ဒီ account က ဘယ် pool တွေကနေ story ယူတင်မလဲ (တစ်ခုထက်ပိုရွေးလို့ရ)", poolSel)
-      : hint("Pool မရှိသေးဘူး — Pools page မှာ pool အရင်ဆောက်ပါ"),
+      ? field("Pools (multi-select)", "ဒီ account က ဘယ် source account တွေရဲ့ story ကို ယူတင်မလဲ (တစ်ခုထက်ပိုရွေးလို့ရ)", poolSel)
+      : hint("Pool မရှိသေးဘူး — Sources page မှာ source အရင်ထည့်ပါ၊ pool အလိုအလျောက်ပေါ်လာမယ်"),
     el("div", { class: "field" }, lab(null, "Posting times", "တစ်နေ့ ဘယ်အချိန်တွေမှာ တင်မလဲ — အချိန်ရွေးပြီး Add time နှိပ်ပါ"),
       chips, el("div", { class: "actions" }, timeIn, addTime)),
     el("div", { class: "row" },
@@ -491,6 +493,7 @@ function uploaderCard(u, pools, sc, extra = []) {
         status: status.value,
         cooldown_days: Number(cool.value) || 0,
         post_visibility: vis.value,
+        story_hours: Number(hours.value),
       } });
       if (pools.length) {
         await api(`/uploaders/${u.id}/pools`, { method: "PUT", body: { pools: [...poolSel.selectedOptions].map((o) => Number(o.value)) } });

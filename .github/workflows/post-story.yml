@@ -24,6 +24,10 @@ on:
         description: "public | contacts | close_friends — who may see the posted story"
         required: false
         default: "public"
+      period_hours:
+        description: "6 | 12 | 24 | 48 — how many hours the posted story stays up (uploaders.story_hours)"
+        required: false
+        default: "12"
 
 # Uploaders post one at a time so a rate limit can't cascade across accounts.
 concurrency:
@@ -84,4 +88,5 @@ jobs:
           MEDIA_TYPE: ${{ github.event.inputs.media_type }}
           CHAT_ID: ${{ github.event.inputs.chat_id }}
           VISIBILITY: ${{ github.event.inputs.visibility }}
+          PERIOD_HOURS: ${{ github.event.inputs.period_hours }}
         run: python scripts/post_story.py

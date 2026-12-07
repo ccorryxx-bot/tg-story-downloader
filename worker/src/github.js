@@ -72,7 +72,7 @@ export async function dispatchDownload(env, { storyLink, chatId, kind, refId, pe
 
 // Post one stored story from the uploader account whose label (uploader,
 // uploader1, ... or a JSON-map key) the runner finds in the UPLOADER*_ secrets.
-export async function dispatchPost(env, { postId, storyId, label, mediaType, chatId, visibility }) {
+export async function dispatchPost(env, { postId, storyId, label, mediaType, chatId, visibility, periodHours }) {
   if (env.DISPATCH_ENABLED !== "true") {
     return {
       ok: false,
@@ -91,6 +91,7 @@ export async function dispatchPost(env, { postId, storyId, label, mediaType, cha
     media_type: mediaType || "photo",
     chat_id: chatId || "",
     visibility: visibility || "public",
+    period_hours: String(periodHours || 12),
   });
 }
 

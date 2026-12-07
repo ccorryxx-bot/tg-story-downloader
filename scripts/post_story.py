@@ -32,6 +32,8 @@ STORY_ID     = os.environ.get("STORY_ID", "").strip()
 LABEL        = os.environ.get("LABEL", "").strip()
 MEDIA_TYPE   = os.environ.get("MEDIA_TYPE", "photo").strip()
 VISIBILITY   = (os.environ.get("VISIBILITY", "public").strip() or "public")
+PERIOD_HOURS = (os.environ.get("PERIOD_HOURS", "12").strip() or "12")
+STORY_HOURS_ALLOWED = (6, 12, 24, 48)  # Telegram's story lifetimes (non-24 h ones need Premium)
 INGEST_URL   = os.environ.get("INGEST_URL", "").rstrip("/")
 INGEST_SECRET = os.environ.get("INGEST_SECRET", "")
 
@@ -160,6 +162,14 @@ async def main():
     print(f"[INFO] story visibility: {VISIBILITY}", flush=True)
 
     try:
+        hours = int(PERIOD_HOURS)
+    except ValueError:
+        hours = 0
+    if hours not in STORY_HOURS_ALLOWED:
+        fail(f"story hours {PERIOD_HOURS!r} is not one of {', '.join(map(str, STORY_HOURS_ALLOWED))}")
+    print(f"[INFO] story stays up for {hours} h", flush=True)
+
+    try:
         # upload_file returns a bare InputFile; SendStory needs InputMedia, so
         # the upload has to be wrapped per media type.
         uploaded = await client.upload_file(local_path)
@@ -181,7 +191,7 @@ async def main():
                 media=media,
                 privacy_rules=[rule()],
                 caption="",
-                period=86400,
+                period=hours * 3600,
             )
         )
     except Exception as e:

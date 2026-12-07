@@ -35,6 +35,13 @@ export async function handleApi(request, url, env) {
     return json({ ids: rows.results.map((r) => r.story_id) });
   }
 
+  // The downloader reports the source's Telegram name every run, even when nothing is new.
+  const ingestName = path.match(/^\/api\/ingest\/source\/(\d+)\/name$/);
+  if (ingestName) {
+    if (method !== "POST") return methodNotAllowed(method);
+    return ingestSourceName(db, request, idFromParam(ingestName[1]));
+  }
+
   const ingest = path.match(/^\/api\/ingest\/source\/(\d+)$/);
   if (ingest) {
     if (method !== "POST") return methodNotAllowed(method);
@@ -143,6 +150,19 @@ async function sourceDownload(db, env, id, opts = {}) {
 // X-Ingest-Secret (checked by the router), not the dashboard cookie.
 const INGEST_MAX_BYTES = 100 * 1024 * 1024;
 const MEDIA_EXT = { video: "mp4", photo: "jpg" };
+
+async function ingestSourceName(db, request, id) {
+  let body = null;
+  try {
+    body = await request.json();
+  } catch {
+    return bad("Body must be JSON, e.g. {\"name\":\"Cristiano Ronaldo\"}");
+  }
+  const name = str(body && body.name, "name", { max: 120 });
+  if (!name) return json({ ok: true, updated: 0 });
+  const res = await db.prepare("UPDATE sources SET display_name = ? WHERE id = ?").bind(name, id).run();
+  return json({ ok: true, updated: res.meta.changes || 0 });
+}
 
 async function ingestStory(db, env, request, url, id) {
   if (!env.MEDIA) throw new HttpError(500, "R2 not bound");
@@ -357,7 +377,10 @@ async function sourcesRoute(db, env, id, mode, request) {
       // queued posts of this source's stories would point at nothing once the stories are gone
       db.prepare("DELETE FROM posts WHERE story_id IN (SELECT id FROM stories WHERE source_id = ?)").bind(id),
       db.prepare("DELETE FROM stories WHERE source_id = ?").bind(id),
-      db.prepare("UPDATE pools SET source_id = NULL WHERE source_id = ?").bind(id),
+      // a pool is one source's stories, so it goes with the source
+      db.prepare("UPDATE schedules SET pool_id = NULL WHERE pool_id IN (SELECT id FROM pools WHERE source_id = ?)").bind(id),
+      db.prepare("DELETE FROM uploader_pools WHERE pool_id IN (SELECT id FROM pools WHERE source_id = ?)").bind(id),
+      db.prepare("DELETE FROM pools WHERE source_id = ?").bind(id),
       db.prepare("DELETE FROM sources WHERE id = ?").bind(id),
     ]);
     return json({ ok: true });
@@ -392,7 +415,11 @@ async function sourcesRoute(db, env, id, mode, request) {
   if (mode === "patch") {
     await one(db, "SELECT id FROM sources WHERE id = ?", id);
     await db.prepare(`UPDATE sources SET ${sets.join(", ")} WHERE id = ?`).bind(...vals, id).run();
-    return json(await db.prepare("SELECT * FROM sources WHERE id = ?").bind(id).first());
+    const updated = await db.prepare("SELECT * FROM sources WHERE id = ?").bind(id).first();
+    if (body.telegram_username !== undefined && updated) {
+      await db.prepare("UPDATE pools SET name = ? WHERE source_id = ?").bind(`@${updated.telegram_username}`, id).run();
+    }
+    return json(updated);
   }
 
   if (!sets.includes("telegram_username = ?")) throw bad("telegram_username is required");
@@ -409,6 +436,11 @@ async function sourcesRoute(db, env, id, mode, request) {
         nowIso(),
       )
       .run();
+    // every source gets its own pool (1 pool = 1 source account)
+    await db
+      .prepare("INSERT OR IGNORE INTO pools (name, source_id, created_at) VALUES (?, ?, ?)")
+      .bind(`@${body.telegram_username.trim()}`, res.meta.last_row_id, nowIso())
+      .run();
     return json(await db.prepare("SELECT * FROM sources WHERE id = ?").bind(res.meta.last_row_id).first(), 201);
   } catch (e) {
     if (String(e.message).includes("UNIQUE")) return bad("That username is already tracked");
@@ -421,10 +453,12 @@ async function sourcesRoute(db, env, id, mode, request) {
 async function poolsRoute(db, env, id, mode, request) {
   if (!id && mode !== "post") {
     const rows = await db
-      .prepare(`SELECT p.*, s.telegram_username,
+      .prepare(`SELECT p.*, s.telegram_username, s.display_name,
+                       COALESCE(NULLIF(TRIM(s.display_name), ''), '@' || s.telegram_username, p.name) AS label,
+                       (SELECT COUNT(*) FROM stories st WHERE st.source_id = p.source_id AND st.status = 'stored') AS story_count,
                        (SELECT COUNT(*) FROM uploader_pools up WHERE up.pool_id = p.id) AS uploader_count
                 FROM pools p LEFT JOIN sources s ON s.id = p.source_id
-                ORDER BY p.name LIMIT 100`)
+                ORDER BY label COLLATE NOCASE LIMIT 100`)
       .all();
     return json({ items: rows.results });
   }
@@ -432,6 +466,7 @@ async function poolsRoute(db, env, id, mode, request) {
   if (mode === "delete") {
     await one(db, "SELECT id FROM pools WHERE id = ?", id);
     await db.batch([
+      db.prepare("UPDATE schedules SET pool_id = NULL WHERE pool_id = ?").bind(id),
       db.prepare("DELETE FROM uploader_pools WHERE pool_id = ?").bind(id),
       db.prepare("DELETE FROM pools WHERE id = ?").bind(id),
     ]);
@@ -440,35 +475,36 @@ async function poolsRoute(db, env, id, mode, request) {
 
   if (mode === "get") return json(await one(db, "SELECT * FROM pools WHERE id = ?", id));
 
-  const body = await pick(request, mode, ["name", "source_id"]);
-  const sets = [];
-  const vals = [];
-  if (body.name !== undefined) {
-    sets.push("name = ?");
-    vals.push(str(body.name, "name", { required: true, max: 60 }));
+  // A pool is "everything one source account posted": the only input is the
+  // source, and the pool is named after it (its label shows the Telegram name).
+  const body = await pick(request, mode, ["source_id"]);
+  if (body.source_id === undefined || body.source_id === null || body.source_id === "") {
+    throw bad("source_id is required — a pool is one source account's stories");
   }
-  if (body.source_id !== undefined) {
-    const sid = body.source_id === null || body.source_id === "" ? null : int(body.source_id, "source_id");
-    sets.push("source_id = ?");
-    vals.push(sid);
-    if (sid) await one(db, "SELECT id FROM sources WHERE id = ?", sid);
-  }
+  const sourceId = int(body.source_id, "source_id", { min: 1 });
+  const source = await one(db, "SELECT id, telegram_username FROM sources WHERE id = ?", sourceId);
+  const name = `@${source.telegram_username}`;
+  const exists = "That source already has a pool";
 
   if (mode === "patch") {
     await one(db, "SELECT id FROM pools WHERE id = ?", id);
-    await db.prepare(`UPDATE pools SET ${sets.join(", ")} WHERE id = ?`).bind(...vals, id).run();
+    try {
+      await db.prepare("UPDATE pools SET name = ?, source_id = ? WHERE id = ?").bind(name, sourceId, id).run();
+    } catch (e) {
+      if (String(e.message).includes("UNIQUE")) return bad(exists);
+      throw e;
+    }
     return json(await db.prepare("SELECT * FROM pools WHERE id = ?").bind(id).first());
   }
 
-  if (!sets.includes("name = ?")) throw bad("name is required");
   try {
     const res = await db
       .prepare("INSERT INTO pools (name, source_id, created_at) VALUES (?, ?, ?)")
-      .bind(body.name.trim(), body.source_id ? Number(body.source_id) : null, nowIso())
+      .bind(name, sourceId, nowIso())
       .run();
     return json(await db.prepare("SELECT * FROM pools WHERE id = ?").bind(res.meta.last_row_id).first(), 201);
   } catch (e) {
-    if (String(e.message).includes("UNIQUE")) return bad("That pool name is already used");
+    if (String(e.message).includes("UNIQUE")) return bad(exists);
     throw e;
   }
 }
@@ -477,12 +513,15 @@ async function poolsRoute(db, env, id, mode, request) {
 
 const UPLOADER_STATUSES = ["active", "cooldown", "paused"];
 const POST_VISIBILITIES = ["public", "contacts", "close_friends"];
+// How long a posted story stays up, in hours (Telegram's own choices).
+const STORY_HOURS = [6, 12, 24, 48];
 
 async function uploadersRoute(db, env, id, mode, request) {
   if (!id && mode !== "post") {
     const rows = await db
       .prepare(`SELECT u.*,
-                       (SELECT group_concat(p.name, ', ') FROM uploader_pools up JOIN pools p ON p.id = up.pool_id WHERE up.uploader_id = u.id) AS pools
+                       (SELECT group_concat(p.name, ', ') FROM uploader_pools up JOIN pools p ON p.id = up.pool_id WHERE up.uploader_id = u.id) AS pools,
+                       (SELECT group_concat(up.pool_id) FROM uploader_pools up WHERE up.uploader_id = u.id) AS pool_ids
                 FROM uploaders u ORDER BY u.label LIMIT 100`)
       .all();
     return json({ items: rows.results });
@@ -503,7 +542,7 @@ async function uploadersRoute(db, env, id, mode, request) {
 
   if (mode === "get") return json(await one(db, "SELECT * FROM uploaders WHERE id = ?", id));
 
-  const body = await pick(request, mode, ["label", "tg_user_id", "status", "cooldown_days", "post_visibility"]);
+  const body = await pick(request, mode, ["label", "tg_user_id", "status", "cooldown_days", "post_visibility", "story_hours"]);
   const sets = [];
   const vals = [];
   if (body.label !== undefined) {
@@ -527,6 +566,12 @@ async function uploadersRoute(db, env, id, mode, request) {
     if (!POST_VISIBILITIES.includes(body.post_visibility)) throw bad(`post_visibility must be one of: ${POST_VISIBILITIES.join(", ")}`);
     sets.push("post_visibility = ?");
     vals.push(body.post_visibility);
+  }
+  if (body.story_hours !== undefined) {
+    const hours = Number(body.story_hours);
+    if (!STORY_HOURS.includes(hours)) throw bad(`story_hours must be one of: ${STORY_HOURS.join(", ")}`);
+    sets.push("story_hours = ?");
+    vals.push(hours);
   }
 
   if (mode === "patch") {
@@ -707,7 +752,7 @@ async function postAction(db, env, id, action) {
   if (!story) return notFound("story not found");
   if (!story.r2_key) return bad("story has no media in R2 — download its source first");
 
-  const uploader = await one(db, "SELECT id, label, tg_user_id, post_visibility FROM uploaders WHERE id = ?", post.uploader_id);
+  const uploader = await one(db, "SELECT id, label, tg_user_id, post_visibility, story_hours FROM uploaders WHERE id = ?", post.uploader_id);
   if (!uploader) return notFound("uploader not found");
 
   await db.prepare("UPDATE posts SET status = 'posting', attempts = attempts + 1, error = NULL WHERE id = ?")
@@ -720,6 +765,7 @@ async function postAction(db, env, id, action) {
     mediaType: story.media_type,
     chatId: String(env.ADMIN_ID || "").trim(),
     visibility: uploader.post_visibility,
+    periodHours: uploader.story_hours,
   });
   if (!result.ok) {
     await db.prepare("UPDATE posts SET status = ?, error = ? WHERE id = ?")
@@ -786,6 +832,8 @@ async function ingestUploaders(db, request) {
     const username = a.username ? str(a.username, "username", { max: 64 }) : null;
     const name = a.name ? str(a.name, "name", { max: 120 }) : null;
     const error = ok ? null : (str(a.error, "error", { max: 200 }) || "session check failed");
+    // null = unknown (session check failed): keep whatever we knew before
+    const premium = a.premium === true ? 1 : a.premium === false ? 0 : null;
 
     let id;
     const existing = await db.prepare("SELECT id FROM uploaders WHERE lower(label) = lower(?)").bind(label).first();
@@ -793,19 +841,20 @@ async function ingestUploaders(db, request) {
       await db
         .prepare(
           `UPDATE uploaders SET tg_user_id = COALESCE(?, tg_user_id), username = ?, display_name = ?,
-                  session_ok = ?, session_error = ?, checked_at = ?, secret_missing = 0, dup_of = NULL WHERE id = ?`,
+                  session_ok = ?, session_error = ?, checked_at = ?, secret_missing = 0, dup_of = NULL,
+                  is_premium = COALESCE(?, is_premium) WHERE id = ?`,
         )
-        .bind(userId, username, name, ok, error, stamp, existing.id)
+        .bind(userId, username, name, ok, error, stamp, premium, existing.id)
         .run();
       id = existing.id;
     } else {
       const res = await db
         .prepare(
           `INSERT INTO uploaders (label, tg_user_id, status, cooldown_days, created_at,
-                                  username, display_name, session_ok, session_error, checked_at, secret_missing)
-           VALUES (?, ?, 'paused', 7, ?, ?, ?, ?, ?, ?, 0)`,
+                                  username, display_name, session_ok, session_error, checked_at, secret_missing, is_premium)
+           VALUES (?, ?, 'paused', 7, ?, ?, ?, ?, ?, ?, 0, ?)`,
         )
-        .bind(label, userId, stamp, username, name, ok, error, stamp)
+        .bind(label, userId, stamp, username, name, ok, error, stamp, premium)
         .run();
       id = res.meta.last_row_id;
       added += 1;

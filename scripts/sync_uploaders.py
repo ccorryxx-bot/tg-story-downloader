@@ -48,7 +48,8 @@ async def check(account):
                 if getattr(u, "active", True) and getattr(u, "username", None):
                     username = u.username
                     break
-        return {"label": label, "ok": True, "user_id": me.id, "username": username, "name": name}
+        premium = bool(getattr(me, "premium", False))  # Premium unlocks the non-24 h story lifetimes
+        return {"label": label, "ok": True, "user_id": me.id, "username": username, "name": name, "premium": premium}
     except Exception as e:  # class name only: never echo anything session-related
         return {"label": label, "ok": False, "error": type(e).__name__}
     finally:
@@ -74,7 +75,8 @@ async def main():
     for account in accounts:
         res = await check(account)
         if res["ok"]:
-            print(f"✅ {res['label']} -> @{res.get('username') or '(no username)'} id {res['user_id']}", flush=True)
+            print(f"✅ {res['label']} -> @{res.get('username') or '(no username)'} id {res['user_id']}"
+                  f"{' ⭐ premium' if res.get('premium') else ''}", flush=True)
         else:
             print(f"❌ {res['label']} -> {res['error']}", flush=True)
         results.append(res)
