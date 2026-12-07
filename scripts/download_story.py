@@ -110,6 +110,24 @@ def known_story_ids():
     return set()
 
 
+def report_sync(seen, new, missing):
+    """Tell the Worker what this whole-account run saw (the Sources page badge).
+    Best effort: a failure just leaves the previous badge in place."""
+    if not ingest_ready():
+        return
+    try:
+        r = requests.post(
+            f"{INGEST_URL}/api/ingest/source/{SOURCE_ID}/sync",
+            json={"seen": seen, "new": new, "missing": missing},
+            headers={"x-ingest-secret": INGEST_SECRET},
+            timeout=20,
+        )
+        if r.status_code != 200:
+            print(f"[WARN] sync report: HTTP {r.status_code}", flush=True)
+    except Exception as e:
+        print(f"[WARN] sync report: {type(e).__name__}", flush=True)
+
+
 def send_video(local_path, caption=""):
     with open(local_path, "rb") as f:
         r = requests.post(
@@ -358,11 +376,14 @@ async def main():
 
     # Whole-account runs only fetch what R2 doesn't have yet (a single-story
     # link is an explicit request, so that one is always fetched).
-    if ingest_ready() and not source.single:
+    track_sync = ingest_ready() and not source.single
+    seen_total = len(stories)
+    if track_sync:
         known = known_story_ids()
         fresh = [s for s in stories if s.id not in known]
         print(f"[INFO] {len(stories)} on Telegram, {len(known)} already stored, {len(fresh)} new", flush=True)
         if not fresh:
+            report_sync(seen_total, 0, 0)
             note(f"ℹ️ {source.label}: story အသစ်မရှိဘူး — {len(stories)} ခုလုံး သိမ်းပြီးသား")
             await client.disconnect()
             return
@@ -397,6 +418,9 @@ async def main():
     if pool:
         pool.shutdown()
     await client.disconnect()
+
+    if track_sync:
+        report_sync(seen_total, stored, max(0, attempted - stored))
 
     if not sent:
         send_message("❌ Nothing could be downloaded")

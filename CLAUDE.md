@@ -5,7 +5,7 @@ Add a row BEFORE you start editing, remove it in the push that finishes the work
 
 | Area | Who / session | Since | Notes |
 |------|---------------|-------|-------|
-| Source sync badge (up to date / new / missing) | Claude chat session | 2026-12-07 | migration 0007 + /api/ingest/source/:id/sync + download_story.py + app.js |
+| _(none)_ | | | |
 
 ## Rules that exist because they were broken once
 - **Pull first, push always.** A push to `main` auto-deploys the Worker (Cloudflare Workers Builds, ~40 s) and
@@ -37,6 +37,12 @@ Add a row BEFORE you start editing, remove it in the push that finishes the work
   in a row and several slots share the day's total. Already-queued posts count (`scheduled_for` inside that local day,
   not `skipped`). Known edge: a burst from a slot within minutes of midnight counts toward the next day.
   Tests: `node --test worker/test/scheduler.test.mjs`.
+- **Source sync badge.** After every whole-account run `download_story.py` POSTs `{seen, new, missing}` to
+  `/api/ingest/source/:id/sync` -> `sources.last_seen_count / last_new_count / last_missing_count / last_synced_at`
+  (migration 0007). `seen` = stories visible on Telegram (live + pinned only; expired un-pinned ones can never be
+  fetched), `missing` = visible but failed to store. The Sources card shows "Up to date" when `missing = 0`, a warning
+  when `missing > 0`, "Not checked yet" while `last_synced_at` is NULL. Single-story links never report. Re-clicking
+  Download now never double-downloads: the runner asks `/known` first and fetches only unknown story ids.
 - API errors: `bad()` returns a Response and call sites `throw` it; `guarded()` in `index.js` returns it as-is.
 - Uploader accounts come from GitHub secret groups, one per Telegram account, each with its own api id/hash:
   `UPLOADER_*` (label `uploader`), `UPLOADER1_*` (label `uploader1`) ... `UPLOADER5_*`. `*_SESSIONS` is a bare

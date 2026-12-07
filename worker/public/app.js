@@ -243,6 +243,21 @@ views.sources = async () => {
   );
 };
 
+// What the last whole-account run saw: up to date, or some stories still not stored.
+function syncLine(s) {
+  if (!s.last_synced_at) return el("p", { class: "meta", text: "Not checked yet · မစစ်ရသေးဘူး" });
+  const checked = `checked ${when(s.last_synced_at)}`;
+  if (s.last_missing_count > 0) {
+    return el("p", { class: "meta" },
+      pill(`⚠ ${s.last_missing_count} not stored`, "warn"),
+      ` ${checked} · Download now နှိပ်ပါ`);
+  }
+  const parts = [`${s.last_seen_count} on Telegram`];
+  if (s.last_new_count > 0) parts.push(`+${s.last_new_count} new last run`);
+  parts.push(checked);
+  return el("p", { class: "meta" }, pill("✅ Up to date", "ok"), ` ${parts.join(" · ")}`);
+}
+
 function sourceCard(s) {
   const card = el("div", { class: "card" });
   card.append(
@@ -251,6 +266,7 @@ function sourceCard(s) {
       s.active ? pill("active", "ok") : pill("paused")),
     el("p", { class: "meta", text: `${s.story_count} stories · every ${s.poll_minutes}m · last polled ${when(s.last_polled_at)}` }),
   );
+  card.append(syncLine(s));
   if (s.fail_streak) card.append(el("p", { class: "meta", text: `⚠ fail streak ${s.fail_streak}` }));
 
   const toggle = el("button", { class: "sm", type: "button", text: s.active ? "Pause" : "Resume" });

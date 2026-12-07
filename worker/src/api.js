@@ -42,6 +42,13 @@ export async function handleApi(request, url, env) {
     return ingestSourceName(db, request, idFromParam(ingestName[1]));
   }
 
+  // The downloader reports what a whole-account run saw, so Sources can say "up to date".
+  const ingestSync = path.match(/^\/api\/ingest\/source\/(\d+)\/sync$/);
+  if (ingestSync) {
+    if (method !== "POST") return methodNotAllowed(method);
+    return ingestSourceSync(db, request, idFromParam(ingestSync[1]));
+  }
+
   const ingest = path.match(/^\/api\/ingest\/source\/(\d+)$/);
   if (ingest) {
     if (method !== "POST") return methodNotAllowed(method);
@@ -161,6 +168,25 @@ async function ingestSourceName(db, request, id) {
   const name = str(body && body.name, "name", { max: 120 });
   if (!name) return json({ ok: true, updated: 0 });
   const res = await db.prepare("UPDATE sources SET display_name = ? WHERE id = ?").bind(name, id).run();
+  return json({ ok: true, updated: res.meta.changes || 0 });
+}
+
+// POST /api/ingest/source/:id/sync {seen, new, missing} — outcome of one whole-account run.
+// missing > 0 means some visible stories failed to store; 0 means the source is up to date.
+async function ingestSourceSync(db, request, id) {
+  let body = null;
+  try {
+    body = await request.json();
+  } catch {
+    return bad("Body must be JSON, e.g. {\"seen\":61,\"new\":0,\"missing\":0}");
+  }
+  const seen = int(body && body.seen, "seen", { required: true, min: 0, max: 100000 });
+  const fresh = int(body && body.new, "new", { min: 0, max: 100000 }) ?? 0;
+  const missing = int(body && body.missing, "missing", { min: 0, max: 100000 }) ?? 0;
+  const res = await db
+    .prepare("UPDATE sources SET last_seen_count = ?, last_new_count = ?, last_missing_count = ?, last_synced_at = ? WHERE id = ?")
+    .bind(seen, fresh, missing, nowIso(), id)
+    .run();
   return json({ ok: true, updated: res.meta.changes || 0 });
 }
 
