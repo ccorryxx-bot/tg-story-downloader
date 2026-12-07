@@ -5,7 +5,7 @@ Add a row BEFORE you start editing, remove it in the push that finishes the work
 
 | Area | Who / session | Since | Notes |
 |------|---------------|-------|-------|
-| _(none)_ | | | |
+| Source run status (queued / downloading / finished / failed) | Claude chat session | 2026-12-07 | migration 0008 + /api/ingest/source/:id/run + download_story.py + app.js sources view |
 
 ## Rules that exist because they were broken once
 - **Pull first, push always.** A push to `main` auto-deploys the Worker (Cloudflare Workers Builds, ~40 s) and
