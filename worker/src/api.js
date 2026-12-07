@@ -619,7 +619,7 @@ async function schedulesRoute(db, env, id, mode, request) {
 
   if (mode === "get") return json(withTimes(await one(db, "SELECT * FROM schedules WHERE id = ?", id)));
 
-  const body = await pick(request, mode, ["uploader_id", "times", "tz", "posts_per_day", "jitter_seconds", "mode", "active"]);
+  const body = await pick(request, mode, ["uploader_id", "times", "tz", "posts_per_day", "posts_min", "posts_max", "jitter_seconds", "mode", "active"]);
   const sets = [];
   const vals = [];
   if (body.uploader_id !== undefined) {
@@ -632,14 +632,17 @@ async function schedulesRoute(db, env, id, mode, request) {
     const times = parseTimes(body.times);
     sets.push("times_local_json = ?");
     vals.push(JSON.stringify(times));
-    sets.push("posts_per_day = ?");
-    vals.push(times.length);
+  }
+  const range = postsRange(body.posts_min, body.posts_max, null);
+  if (range) {
+    sets.push("posts_min = ?", "posts_max = ?", "posts_per_day = ?");
+    vals.push(range[0], range[1], range[1]);
   }
   if (body.tz !== undefined) {
     sets.push("tz = ?");
     vals.push(str(body.tz, "tz", { required: true, max: 64 }));
   }
-  if (body.posts_per_day !== undefined && body.times === undefined) {
+  if (body.posts_per_day !== undefined && !range) {
     sets.push("posts_per_day = ?");
     vals.push(int(body.posts_per_day, "posts_per_day", { min: 1, max: 24 }));
   }
@@ -665,20 +668,37 @@ async function schedulesRoute(db, env, id, mode, request) {
   }
 
   if (!sets.includes("uploader_id = ?")) throw bad("uploader_id is required");
+  const [lo, hi] = postsRange(body.posts_min, body.posts_max, [DEFAULT_POSTS_MIN, DEFAULT_POSTS_MAX]);
   const res = await db
-    .prepare(`INSERT INTO schedules (uploader_id, times_local_json, tz, posts_per_day, jitter_seconds, mode, active)
-              VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .prepare(`INSERT INTO schedules (uploader_id, times_local_json, tz, posts_per_day, posts_min, posts_max, jitter_seconds, mode, active)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .bind(
       Number(body.uploader_id),
-      JSON.stringify(parseTimes(body.times ?? [])),
+      JSON.stringify(parseTimes(body.times ?? [DEFAULT_POST_TIME])),
       body.tz || "Asia/Yangon",
-      body.posts_per_day ? Number(body.posts_per_day) : (body.times || []).length || 2,
+      hi,
+      lo,
+      hi,
       body.jitter_seconds === undefined ? 300 : Number(body.jitter_seconds),
       body.mode ? oneOfMode(body.mode) : "approve",
       body.active === undefined ? 1 : bool01(body.active, "active"),
     )
     .run();
   return json(withTimes(await db.prepare("SELECT * FROM schedules WHERE id = ?").bind(res.meta.last_row_id).first()), 201);
+}
+
+// Daily story count: a fixed number (min = max) or a random pick in [min, max].
+const DEFAULT_POST_TIME = "21:00";
+const DEFAULT_POSTS_MIN = 2;
+const DEFAULT_POSTS_MAX = 3;
+
+function postsRange(rawMin, rawMax, fallback) {
+  if (rawMin === undefined && rawMax === undefined) return fallback;
+  if (rawMin === undefined || rawMax === undefined) throw bad("posts_min and posts_max go together");
+  const lo = int(rawMin, "posts_min", { min: 1, max: 10 });
+  const hi = int(rawMax, "posts_max", { min: 1, max: 10 });
+  if (lo > hi) throw bad("posts_min can't be bigger than posts_max");
+  return [lo, hi];
 }
 
 function withTimes(row) {

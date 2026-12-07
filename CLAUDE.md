@@ -5,7 +5,7 @@ Add a row BEFORE you start editing, remove it in the push that finishes the work
 
 | Area | Who / session | Since | Notes |
 |------|---------------|-------|-------|
-| schedule UI + daily story count (migration 0006, scheduler.js fireSchedules, api.js schedulesRoute, app.js posting times/stories-per-day, style.css) | Claude (chat session, 2026-12-07) | 2026-12-07 | default 9 PM, 2-3 random stories/day, preset time chips |
+| _(none)_ | | | |
 
 ## Rules that exist because they were broken once
 - **Pull first, push always.** A push to `main` auto-deploys the Worker (Cloudflare Workers Builds, ~40 s) and
@@ -30,6 +30,13 @@ Add a row BEFORE you start editing, remove it in the push that finishes the work
 - **Story lifetime** is per uploader: `uploaders.story_hours` (6 | 12 | 24 | 48, default 12) → workflow input
   `period_hours` → `SendStory(period = hours * 3600)`. Non-24 h values are a Telegram Premium feature; sync stores
   `uploaders.is_premium` from Telethon's `me.premium` and the card warns if a non-Premium account is set off 24 h.
+- **Posting times + stories per day** (per uploader schedule). Times default to 9 PM (`21:00`, Asia/Yangon); the card
+  shows preset toggle pills + a custom time. `schedules.posts_min/posts_max` (default 2-3; equal = fixed) is how many
+  stories go out per local day: `dayTarget()` picks a stable random number per schedule+day (hash, no stored state);
+  each slot queues `ceil(remaining / slotsLeft)` posts, `BURST_GAP_MS` (5 min) apart, so one 9 PM slot = 2-3 stories
+  in a row and several slots share the day's total. Already-queued posts count (`scheduled_for` inside that local day,
+  not `skipped`). Known edge: a burst from a slot within minutes of midnight counts toward the next day.
+  Tests: `node --test worker/test/scheduler.test.mjs`.
 - API errors: `bad()` returns a Response and call sites `throw` it; `guarded()` in `index.js` returns it as-is.
 - Uploader accounts come from GitHub secret groups, one per Telegram account, each with its own api id/hash:
   `UPLOADER_*` (label `uploader`), `UPLOADER1_*` (label `uploader1`) ... `UPLOADER5_*`. `*_SESSIONS` is a bare

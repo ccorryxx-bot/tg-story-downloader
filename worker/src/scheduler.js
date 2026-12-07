@@ -17,6 +17,7 @@ const MISSED_MS = 10 * 60 * 1000;      // a slot older than this is skipped, not
 const DOWNLOAD_GAP_MS = 90 * 1000;     // min gap between source download dispatches
 const POST_GAP_MS = 3 * 60 * 1000;     // min gap between post dispatches
 const SYNC_GAP_MS = 4 * 60 * 1000;     // hold posts back while a session sync runs
+const BURST_GAP_MS = 5 * 60 * 1000;    // stories queued by one slot go out this far apart
 
 export async function runScheduled(env) {
   if (!env.DB) return;
@@ -107,8 +108,43 @@ async function fireSchedules(db, env, now) {
       continue;
     }
 
-    const story = await pickStory(db, sc);
-    if (!story) {
+    // How many stories today? A fixed number, or a stable random pick in [min, max]
+    // (same answer on every tick of the day). Slots share what is still owed today.
+    const plan = slotPlan(times, tz, dueMs);
+    const target = dayTarget(sc, plan.y, plan.m, plan.d);
+    const made = (
+      await db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM posts
+            WHERE uploader_id = ? AND scheduled_for >= ? AND scheduled_for < ? AND status <> 'skipped'`,
+        )
+        .bind(sc.uploader_id, new Date(plan.dayStartMs).toISOString(), new Date(plan.dayEndMs).toISOString())
+        .first()
+    ).n;
+    const remaining = target - made;
+    if (remaining <= 0) {
+      await logRun(db, sc.id, "skipped", `${sc.u_label}: today's ${target} stories are already queued`);
+      continue;
+    }
+    const want = Math.min(remaining, Math.ceil(remaining / plan.slotsLeft));
+
+    const status = sc.mode === "auto" ? "approved" : "pending";
+    const queued = [];
+    for (let i = 0; i < want; i++) {
+      const story = await pickStory(db, sc);
+      if (!story) break;
+      const when = i === 0 ? sc.next_run_at : new Date(dueMs + i * BURST_GAP_MS).toISOString();
+      const ins = await db
+        .prepare(
+          `INSERT OR IGNORE INTO posts (uploader_id, story_id, scheduled_for, status, attempts, created_at)
+           VALUES (?, ?, ?, ?, 0, ?)`,
+        )
+        .bind(sc.uploader_id, story.id, when, status, nowIso)
+        .run();
+      if (ins.meta.changes) queued.push(ins.meta.last_row_id);
+    }
+
+    if (!queued.length) {
       const text = "တင်လို့ရမယ့် story မရှိဘူး (pool/source မရွေးရသေးလား၊ cooldown ကြောင့်လား၊ story မရှိသေးလား)";
       await setError(db, sc.id, text);
       await logRun(db, sc.id, "skipped", `${sc.u_label}: ${text}`);
@@ -116,20 +152,11 @@ async function fireSchedules(db, env, now) {
       continue;
     }
 
-    const status = sc.mode === "auto" ? "approved" : "pending";
-    const ins = await db
-      .prepare(
-        `INSERT OR IGNORE INTO posts (uploader_id, story_id, scheduled_for, status, attempts, created_at)
-         VALUES (?, ?, ?, ?, 0, ?)`,
-      )
-      .bind(sc.uploader_id, story.id, sc.next_run_at, status, nowIso)
-      .run();
-    if (!ins.meta.changes) continue;
-
     await db.prepare("UPDATE schedules SET last_fired_at = ?, last_error = NULL WHERE id = ?").bind(nowIso, sc.id).run();
-    await logRun(db, sc.id, "success", `post #${ins.meta.last_row_id} queued (${status}) for ${sc.u_label}`);
+    const short = queued.length < want ? ` (${want} လိုပေမဲ့ story မလောက်ဘူး)` : "";
+    await logRun(db, sc.id, "success", `${queued.length} post(s) queued (${status}) for ${sc.u_label}, today ${made + queued.length}/${target}${short}`);
     if (status === "pending") {
-      await notifyAdmin(env, `🟡 ${sc.u_label}: post #${ins.meta.last_row_id} အတည်ပြုဖို့ စောင့်နေတယ် (Dashboard → Queue → Post now)`);
+      await notifyAdmin(env, `🟡 ${sc.u_label}: post ${queued.length} ပုဒ် အတည်ပြုဖို့ စောင့်နေတယ် (Dashboard → Queue → Post now)`);
     }
   }
 }
@@ -239,6 +266,56 @@ function localYmd(ms, tz) {
 function localToUtcMs(y, m, d, hh, mm, tz) {
   const guess = Date.UTC(y, m - 1, d, hh, mm);
   return guess - tzOffsetMs(tz, guess - tzOffsetMs(tz, guess));
+}
+
+// FNV-1a: a tiny stable hash, so "random per day" needs no stored state.
+function hash32(text) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+// Stories wanted on local day y-m-d: fixed when min = max, otherwise a random
+// number in [min, max] that stays the same for the whole day.
+export function dayTarget(sc, y, m, d) {
+  const lo = Math.max(1, Number(sc.posts_min) || 1);
+  const hi = Math.max(lo, Number(sc.posts_max) || lo);
+  return lo + (hi === lo ? 0 : hash32(`${sc.id}:${y}-${m}-${d}`) % (hi - lo + 1));
+}
+
+// Which slot of which local day is `dueMs` (a slot plus its jitter)?
+// Returns that day (y, m, d), its UTC bounds, and how many slots are left today
+// counting this one, so the day's remaining stories can be shared out evenly.
+export function slotPlan(times, tz, dueMs) {
+  let base = null;
+  for (let add = -1; add <= 1; add++) {
+    const { y, m, d } = localYmd(dueMs + add * 86400000, tz);
+    for (const t of times) {
+      const [hh, mm] = t.split(":").map(Number);
+      const utc = localToUtcMs(y, m, d, hh, mm, tz);
+      if (utc <= dueMs && (base === null || utc > base.utc)) base = { utc, y, m, d };
+    }
+  }
+  if (!base) {
+    const { y, m, d } = localYmd(dueMs, tz);
+    base = { utc: dueMs, y, m, d };
+  }
+  const slots = times
+    .map((t) => {
+      const [hh, mm] = t.split(":").map(Number);
+      return localToUtcMs(base.y, base.m, base.d, hh, mm, tz);
+    })
+    .sort((a, b) => a - b);
+  const idx = Math.max(0, slots.indexOf(base.utc));
+  return {
+    y: base.y, m: base.m, d: base.d,
+    slotsLeft: Math.max(1, slots.length - idx),
+    dayStartMs: localToUtcMs(base.y, base.m, base.d, 0, 0, tz),
+    dayEndMs: localToUtcMs(base.y, base.m, base.d + 1, 0, 0, tz),
+  };
 }
 
 // Earliest slot (UTC ms) strictly after `afterMs`, looking up to 3 local days ahead.

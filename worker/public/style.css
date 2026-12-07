@@ -228,6 +228,13 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: upp
         color: var(--text); font-size: 13px; cursor: pointer; }
 .chip:hover { border-color: var(--bad); color: var(--bad); }
 
+/* ── Posting-time presets (toggle pills, thumb-sized) ─── */
+.slots { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.slot { min-height: 40px; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--line);
+        background: transparent; color: var(--text); font-size: 14px; cursor: pointer; }
+.slot:hover { border-color: var(--accent); }
+.slot.on { background: #1f6feb33; border-color: var(--accent); color: var(--accent); font-weight: 600; }
+
 /* ── collapsed side sections on Uploaders ─────────────── */
 details.side { margin-top: 18px; }
 details.side > summary { cursor: pointer; color: var(--muted); font-size: 14px; padding: 6px 0; }

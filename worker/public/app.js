@@ -445,30 +445,50 @@ function uploaderCard(u, pools, sc, extra = []) {
     el("option", { value: v, text: t, selected: v === (sc ? sc.mode : "approve") })));
   const tz = el("input", { value: sc ? sc.tz : "Asia/Yangon", autocomplete: "off" });
 
-  let times = sc ? [...(sc.times || JSON.parse(sc.times_local_json || "[]"))] : [];
-  const chips = el("div", { class: "chips" });
-  const drawChips = () => {
-    chips.replaceChildren(...[
-      ...times.map((t) => {
-        const b = el("button", { class: "chip", type: "button", text: `${t} ✕`, title: "ဖယ်ရှားမယ်" });
-        b.addEventListener("click", () => {
-          times = times.filter((x) => x !== t);
-          drawChips();
-        });
-        return b;
-      }),
-      times.length ? null : el("span", { class: "meta", text: "အချိန် မထည့်ရသေးဘူး" }),
-    ].filter(Boolean));
+  // Posting times: tap-to-toggle presets (default 9 PM) + a custom time.
+  const DEFAULT_TIME = "21:00";
+  const PRESETS = ["06:00", "09:00", "12:00", "15:00", "18:00", "20:00", "21:00", "22:00"];
+  const clock = (t) => {
+    const [h, m] = t.split(":").map(Number);
+    return `${h % 12 || 12}${m ? ":" + String(m).padStart(2, "0") : ""} ${h < 12 ? "AM" : "PM"}`;
   };
-  drawChips();
-  const timeIn = el("input", { type: "time" });
-  const addTime = el("button", { class: "sm", type: "button", text: "Add time" });
+  const savedTimes = sc ? [...(sc.times || JSON.parse(sc.times_local_json || "[]"))] : [];
+  let times = savedTimes.length ? savedTimes : [DEFAULT_TIME];
+  const picker = el("div", { class: "slots" });
+  const summary = el("p", { class: "meta" });
+  const drawTimes = () => {
+    const custom = times.filter((t) => !PRESETS.includes(t));
+    picker.replaceChildren(...[...PRESETS, ...custom].map((t) => {
+      const on = times.includes(t);
+      const b = el("button", { class: `slot${on ? " on" : ""}`, type: "button", "aria-pressed": String(on), text: clock(t) });
+      b.addEventListener("click", () => {
+        times = on ? times.filter((x) => x !== t) : [...times, t].sort();
+        drawTimes();
+      });
+      return b;
+    }));
+    const zone = tz.value.trim() || "Asia/Yangon";
+    summary.textContent = times.length
+      ? `ရွေးထားတာ: ${times.map(clock).join(" · ")} (${zone === "Asia/Yangon" ? "မြန်မာအချိန်" : zone})`
+      : "အချိန် မရွေးရသေးဘူး — အလိုအလျောက် မတင်ဘူး";
+  };
+  tz.addEventListener("input", drawTimes);
+  drawTimes();
+  const timeIn = el("input", { type: "time", step: "300" });
+  const addTime = el("button", { class: "sm", type: "button", text: "+ Custom time" });
   addTime.addEventListener("click", () => {
     if (!timeIn.value || times.includes(timeIn.value)) return;
     times = [...times, timeIn.value].sort();
     timeIn.value = "";
-    drawChips();
+    drawTimes();
   });
+
+  // Stories per day: "min-max"; equal ends = fixed, otherwise a random pick each day.
+  const COUNTS = [["2-3", "2–3 random (default)"], ["1-2", "1–2 random"], ["3-5", "3–5 random"],
+    ["1-1", "1 ပုဒ်"], ["2-2", "2 ပုဒ်"], ["3-3", "3 ပုဒ်"], ["4-4", "4 ပုဒ်"], ["5-5", "5 ပုဒ်"]];
+  const curCount = `${sc ? sc.posts_min : 2}-${sc ? sc.posts_max : 3}`;
+  const countOpts = COUNTS.some(([v]) => v === curCount) ? COUNTS : [...COUNTS, [curCount, curCount.replace("-", "–")]];
+  const perDay = el("select", {}, countOpts.map(([v, t]) => el("option", { value: v, text: t, selected: v === curCount })));
 
   card.append(
     el("div", { class: "row" },
@@ -479,9 +499,10 @@ function uploaderCard(u, pools, sc, extra = []) {
     pools.length
       ? field("Pools (multi-select)", "ဒီ account က ဘယ် source account တွေရဲ့ story ကို ယူတင်မလဲ (တစ်ခုထက်ပိုရွေးလို့ရ)", poolSel)
       : hint("Pool မရှိသေးဘူး — Sources page မှာ source အရင်ထည့်ပါ၊ pool အလိုအလျောက်ပေါ်လာမယ်"),
-    el("div", { class: "field" }, lab(null, "Posting times", "တစ်နေ့ ဘယ်အချိန်တွေမှာ တင်မလဲ — အချိန်ရွေးပြီး Add time နှိပ်ပါ"),
-      chips, el("div", { class: "actions" }, timeIn, addTime)),
+    el("div", { class: "field" }, lab(null, "Posting times", "ဘယ်အချိန်မှာ တင်မလဲ — နှိပ်ပြီး ရွေး/ပြန်ဖြုတ် (default 9 PM)"),
+      picker, summary, el("div", { class: "actions" }, timeIn, addTime)),
     el("div", { class: "row" },
+      field("Stories per day", "တစ်ရက်ကို story ဘယ်နပုဒ်တင်မလဲ — random ဆိုရင် တစ်ရက်ချင်းစီ ကျပန်းရွေးမယ်၊ အချိန်တစ်ခုထဲဆိုရင် 5 မိနစ်ခြားပြီး ဆက်တိုက်တင်မယ်", perDay),
       field("Mode", "Approve first=Queue ထဲ ရောက်လာရင် ကိုယ်တိုင် Post now နှိပ်မှ တင်၊ Auto=အချိန်ရောက်ရင် ကိုယ်တိုင်တင်", mode),
       field("Timezone", "မြန်မာအချိန်ဆို Asia/Yangon အတိုင်းထားပါ", tz)),
   );
@@ -498,7 +519,8 @@ function uploaderCard(u, pools, sc, extra = []) {
       if (pools.length) {
         await api(`/uploaders/${u.id}/pools`, { method: "PUT", body: { pools: [...poolSel.selectedOptions].map((o) => Number(o.value)) } });
       }
-      const sbody = { times, mode: mode.value, tz: tz.value.trim() || "Asia/Yangon", active: times.length ? 1 : 0 };
+      const [postsMin, postsMax] = perDay.value.split("-").map(Number);
+      const sbody = { times, mode: mode.value, tz: tz.value.trim() || "Asia/Yangon", active: times.length ? 1 : 0, posts_min: postsMin, posts_max: postsMax };
       if (sc) await api(`/schedules/${sc.id}`, { method: "PATCH", body: sbody });
       else if (times.length) await api("/schedules", { method: "POST", body: { uploader_id: u.id, ...sbody } });
       showBanner("good", `${title} သိမ်းပြီးပြီ`);
