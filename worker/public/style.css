@@ -239,3 +239,9 @@ th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: upp
 details.side { margin-top: 18px; }
 details.side > summary { cursor: pointer; color: var(--muted); font-size: 14px; padding: 6px 0; }
 details.side[open] > summary { color: var(--text); margin-bottom: 8px; }
+
+/* ── Source run status (queued / downloading / finished / failed) ─── */
+.runline { margin: 8px 0 2px; }
+.pill.busy { animation: pill-pulse 1.4s ease-in-out infinite; }
+@keyframes pill-pulse { 50% { opacity: 0.55; } }
+@media (prefers-reduced-motion: reduce) { .pill.busy { animation: none; } }

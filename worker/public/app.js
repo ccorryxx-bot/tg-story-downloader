@@ -83,10 +83,16 @@ function empty(text) {
   return el("p", { class: "empty", text });
 }
 
+function toDate(value) {
+  if (!value) return null;
+  const d = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(value) ? value : value.replace(" ", "T") + "Z");
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
 function when(value) {
   if (!value) return "—";
-  const d = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(value) ? value : value.replace(" ", "T") + "Z");
-  if (Number.isNaN(d.getTime())) return value;
+  const d = toDate(value);
+  if (!d) return value;
   const mins = Math.round((Date.now() - d.getTime()) / 60000);
   if (Math.abs(mins) < 60) return mins >= 0 ? `${mins}m ago` : `in ${-mins}m`;
   if (Math.abs(mins) < 1440) return mins >= 0 ? `${Math.round(mins / 60)}h ago` : `in ${Math.round(-mins / 60)}h`;
@@ -227,21 +233,71 @@ views.sources = async () => {
   });
   view.append(form);
 
-  const holder = el("div", { class: "skeleton", text: "Loading sources…" });
-  view.append(holder);
-  let items;
-  try {
-    ({ items } = await api("/sources"));
-  } catch (err) {
-    holder.replaceWith(banner("error", err.message));
-    return;
+  let grid = el("div", { class: "skeleton", text: "Loading sources…" });
+  view.append(grid);
+  let timer = null;
+  const paint = (items) => {
+    const next = items.length
+      ? el("div", { class: "grid" }, items.map((s) => sourceCard(s, refresh)))
+      : empty("No sources yet — add the first Telegram account above.");
+    grid.replaceWith(next);
+    grid = next;
+    // While any run is queued/downloading, re-check every 4 s (cards only — the add form
+    // keeps what you typed). Stops by itself once this page is left.
+    clearTimeout(timer);
+    if (items.some(runActive)) timer = setTimeout(refresh, 4000);
+  };
+  async function refresh() {
+    if (!grid.isConnected) return;
+    try {
+      const { items } = await api("/sources");
+      if (grid.isConnected) paint(items);
+    } catch (err) {
+      if (err.status === 401) return renderLogin("Session expired.");
+      clearTimeout(timer);
+      if (grid.isConnected) timer = setTimeout(refresh, 8000); // network blip: try again
+    }
   }
-  holder.replaceWith(
-    items.length
-      ? el("div", { class: "grid" }, items.map((s) => sourceCard(s)))
-      : empty("No sources yet — add the first Telegram account above."),
-  );
+  try {
+    paint((await api("/sources")).items);
+  } catch (err) {
+    grid.replaceWith(banner("error", err.message));
+  }
 };
+
+// Latest download run of a source: queued -> downloading -> finished | failed.
+const RUN_STALE_MS = 25 * 60 * 1000; // same window as the Worker: a lost runner never sticks
+
+function runActive(s) {
+  if (s.run_state !== "queued" && s.run_state !== "running") return false;
+  const t = toDate(s.run_started_at);
+  return !!t && Date.now() - t.getTime() < RUN_STALE_MS;
+}
+
+function fmtDur(ms) {
+  const sec = Math.max(0, Math.round(ms / 1000));
+  return sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`;
+}
+
+function runLine(s) {
+  const st = s.run_state;
+  if (!st) return null;
+  const started = toDate(s.run_started_at);
+  const fin = toDate(s.run_finished_at);
+  const row = (badge, text) => el("p", { class: "meta runline" }, badge, text ? ` ${text}` : "");
+  if (st === "queued" || st === "running") {
+    if (!runActive(s)) {
+      return row(pill("⚠ No response", "warn"), `runner never reported back (${when(s.run_started_at)}) · check GitHub Actions`);
+    }
+    const age = started ? fmtDur(Date.now() - started.getTime()) : "";
+    return st === "running"
+      ? row(pill("⬇️ Downloading…", "warn busy"), `for ${age}`)
+      : row(pill("⏳ Waiting for runner", "warn busy"), `queued ${age} ago`);
+  }
+  const took = started && fin && fin >= started ? `took ${fmtDur(fin - started)}` : "";
+  const text = [s.run_detail, took, when(s.run_finished_at)].filter(Boolean).join(" · ");
+  return st === "failed" ? row(pill("✖ Failed", "bad"), text) : row(pill("✔ Finished", "ok"), text);
+}
 
 // What the last whole-account run saw: up to date, or some stories still not stored.
 function syncLine(s) {
@@ -258,7 +314,7 @@ function syncLine(s) {
   return el("p", { class: "meta" }, pill("✅ Up to date", "ok"), ` ${parts.join(" · ")}`);
 }
 
-function sourceCard(s) {
+function sourceCard(s, onChange) {
   const card = el("div", { class: "card" });
   card.append(
     el("div", { class: "item-head" },
@@ -266,18 +322,22 @@ function sourceCard(s) {
       s.active ? pill("active", "ok") : pill("paused")),
     el("p", { class: "meta", text: `${s.story_count} stories · every ${s.poll_minutes}m · last polled ${when(s.last_polled_at)}` }),
   );
+  const rl = runLine(s);
+  if (rl) card.append(rl);
   card.append(syncLine(s));
   if (s.fail_streak) card.append(el("p", { class: "meta", text: `⚠ fail streak ${s.fail_streak}` }));
 
   const toggle = el("button", { class: "sm", type: "button", text: s.active ? "Pause" : "Resume" });
   toggle.addEventListener("click", () =>
     busy(toggle, () => api(`/sources/${s.id}`, { method: "PATCH", body: { active: s.active ? 0 : 1 } }).then(render)));
-  const poll = el("button", { class: "sm", type: "button", text: "Download now" });
+  const active = runActive(s);
+  const poll = el("button", { class: "sm", type: "button", text: active ? (s.run_state === "running" ? "Downloading…" : "Queued…") : "Download now" });
+  if (active) poll.disabled = true;
   poll.addEventListener("click", () =>
     busy(poll, async () => {
       const res = await api(`/sources/${s.id}/download`, { method: "POST", body: {} });
-      showBanner("good", res.dispatch.detail);
-      render();
+      showBanner(res.dispatch.ok ? "good" : "error", res.dispatch.detail);
+      onChange();
     }));
   const del = el("button", { class: "sm danger", type: "button", text: "Delete" });
   del.addEventListener("click", () => {

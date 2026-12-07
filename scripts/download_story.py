@@ -24,6 +24,10 @@ QUIET           = os.environ.get("QUIET", "0").strip() == "1"
 INGEST_URL      = os.environ.get("INGEST_URL", "").rstrip("/")
 INGEST_SECRET   = os.environ.get("INGEST_SECRET", "")
 
+# Outcome of this run, reported to the dashboard at exit (see report_run). Never put
+# secrets or raw exception text in the note: class names only.
+RUN = {"state": "done", "note": "", "fetch_failed": ""}
+
 STORY_LINK_RE = re.compile(
     r"(?:https?://)?(?:www\.)?t\.me/([a-zA-Z0-9_]+)(?:/s/(\d+))?", re.I
 )
@@ -108,6 +112,24 @@ def known_story_ids():
     except Exception as e:
         print(f"[WARN] known ids: {type(e).__name__}", flush=True)
     return set()
+
+
+def report_run(state, detail=""):
+    """Tell the Worker where this run is (running / done / failed): the Sources page
+    shows it live. Best effort: a failure here must never change the run's outcome."""
+    if not ingest_ready():
+        return
+    try:
+        r = requests.post(
+            f"{INGEST_URL}/api/ingest/source/{SOURCE_ID}/run",
+            json={"state": state, "detail": (detail or "")[:200]},
+            headers={"x-ingest-secret": INGEST_SECRET},
+            timeout=20,
+        )
+        if r.status_code != 200:
+            print(f"[WARN] run report: HTTP {r.status_code}", flush=True)
+    except Exception as e:
+        print(f"[WARN] run report: {type(e).__name__}", flush=True)
 
 
 def report_sync(seen, new, missing):
@@ -272,6 +294,7 @@ async def fetch_stories(client, source):
         return [found[k] for k in sorted(found) if getattr(found[k], "media", None)]
     except Exception as e:
         send_message(f"❌ Story fetch failed for {source.label} (privacy/expired?): {e}")
+        RUN["fetch_failed"] = type(e).__name__
         return []
 
 
@@ -352,9 +375,12 @@ async def main():
     username, story_id = parse_source(STORY_LINK)
     if not username:
         send_message(f"❌ Invalid story link or username: {STORY_LINK}")
+        RUN.update(state="failed", note="invalid story link or username")
         sys.exit(1)
 
     source = Source(username, int(story_id) if story_id else None, PEER_ID)
+    track_sync = ingest_ready() and not source.single
+    report_run("running")
 
     note(f"📡 Session connecting — {source.label}...")
     if not source.single:
@@ -366,17 +392,28 @@ async def main():
     await client.connect()
     if not await client.is_user_authorized():
         send_message("❌ Session not authorized — TG_STRING_SESSION check ပါ")
+        RUN.update(state="failed", note="downloader session not authorized")
         sys.exit(1)
 
     stories = await fetch_stories(client, source)
     if not stories:
-        send_message(f"❌ No story found for {source.label} — expired, private, or empty")
+        if source.single or RUN["fetch_failed"]:
+            reason = f"story fetch failed ({RUN['fetch_failed']})" if RUN["fetch_failed"] else "story not found"
+            RUN.update(state="failed", note=reason)
+            send_message(f"❌ No story found for {source.label} — expired, private, or empty")
+            await client.disconnect()
+            sys.exit(1)
+        # Whole-account run that simply sees nothing right now (none posted / all expired /
+        # private): that is a finished check, not a failure.
+        if track_sync:
+            report_sync(0, 0, 0)
+        RUN.update(state="done", note="no stories visible on Telegram right now")
+        note(f"ℹ️ {source.label}: Telegram မှာ story မမြင်ရဘူး (မရှိသေးဘူး / expire / private)")
         await client.disconnect()
-        sys.exit(1)
+        return
 
     # Whole-account runs only fetch what R2 doesn't have yet (a single-story
     # link is an explicit request, so that one is always fetched).
-    track_sync = ingest_ready() and not source.single
     seen_total = len(stories)
     if track_sync:
         known = known_story_ids()
@@ -384,6 +421,7 @@ async def main():
         print(f"[INFO] {len(stories)} on Telegram, {len(known)} already stored, {len(fresh)} new", flush=True)
         if not fresh:
             report_sync(seen_total, 0, 0)
+            RUN.update(state="done", note=f"no new stories · {seen_total} already stored")
             note(f"ℹ️ {source.label}: story အသစ်မရှိဘူး — {len(stories)} ခုလုံး သိမ်းပြီးသား")
             await client.disconnect()
             return
@@ -423,8 +461,13 @@ async def main():
         report_sync(seen_total, stored, max(0, attempted - stored))
 
     if not sent:
+        RUN.update(state="failed", note="nothing could be downloaded")
         send_message("❌ Nothing could be downloaded")
         sys.exit(1)
+    if attempted and stored < attempted:
+        RUN.update(state="failed", note=f"{attempted - stored} of {attempted} not stored")
+    else:
+        RUN.update(state="done", note=f"{stored} new stories stored")
 
     if QUIET:
         if stored:
@@ -435,12 +478,23 @@ async def main():
         send_message(f"✅ Done — {sent}/{attempted} sent")
 
 
-if __name__ == "__main__":
+def run_cli():
+    """Run main() and always tell the dashboard how it ended (done / failed)."""
     try:
         asyncio.run(main())
-    except SystemExit:
+    except SystemExit as e:
+        if e.code not in (None, 0) and RUN["state"] != "failed":
+            RUN.update(state="failed", note=RUN["note"] or "stopped early")
+        report_run(RUN["state"], RUN["note"])
         raise
-    except Exception:
+    except Exception as e:
         import traceback
         traceback.print_exc()
+        report_run("failed", f"crashed: {type(e).__name__}")
         sys.exit(1)
+    else:
+        report_run(RUN["state"], RUN["note"])
+
+
+if __name__ == "__main__":
+    run_cli()

@@ -5,7 +5,7 @@ Add a row BEFORE you start editing, remove it in the push that finishes the work
 
 | Area | Who / session | Since | Notes |
 |------|---------------|-------|-------|
-| Source run status (queued / downloading / finished / failed) | Claude chat session | 2026-12-07 | migration 0008 + /api/ingest/source/:id/run + download_story.py + app.js sources view |
+| _(none)_ | | | |
 
 ## Rules that exist because they were broken once
 - **Pull first, push always.** A push to `main` auto-deploys the Worker (Cloudflare Workers Builds, ~40 s) and
@@ -43,6 +43,16 @@ Add a row BEFORE you start editing, remove it in the push that finishes the work
   fetched), `missing` = visible but failed to store. The Sources card shows "Up to date" when `missing = 0`, a warning
   when `missing > 0`, "Not checked yet" while `last_synced_at` is NULL. Single-story links never report. Re-clicking
   Download now never double-downloads: the runner asks `/known` first and fetches only unknown story ids.
+- **Source run status** (`sources.run_state`: queued -> running -> done | failed, plus `run_detail`,
+  `run_started_at`, `run_finished_at`; migration 0008). The Worker sets `queued` when it dispatches the workflow; the
+  runner POSTs `/api/ingest/source/:id/run` with `running` at start and `done` / `failed` at exit (`run_cli()` in
+  `download_story.py` always reports, even on a crash; notes carry exception class names only). `failed` bumps
+  `fail_streak`, `done` resets it (Overview alerts at 3+). A whole-account run that sees no stories at all is `done`
+  ("no stories visible"), not a failure; a fetch exception, a missing single story, no session or nothing
+  downloadable is `failed`. A queued/running row older than 25 min is **stale** (job timeout is 20 min): the card shows
+  "No response" and Download now works again; while a run is active the Worker refuses a second dispatch for that
+  source. The Sources page re-fetches its cards every 4 s only while a run is active (the add form is never rebuilt).
+  Tests: `python -m unittest discover -s scripts -p "test_*.py"` (needs `pip install telethon requests`).
 - API errors: `bad()` returns a Response and call sites `throw` it; `guarded()` in `index.js` returns it as-is.
 - Uploader accounts come from GitHub secret groups, one per Telegram account, each with its own api id/hash:
   `UPLOADER_*` (label `uploader`), `UPLOADER1_*` (label `uploader1`) ... `UPLOADER5_*`. `*_SESSIONS` is a bare

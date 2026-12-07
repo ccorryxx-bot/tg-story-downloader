@@ -49,6 +49,13 @@ export async function handleApi(request, url, env) {
     return ingestSourceSync(db, request, idFromParam(ingestSync[1]));
   }
 
+  // The runner reports its lifecycle (running -> done | failed) for the Sources page.
+  const ingestRun = path.match(/^\/api\/ingest\/source\/(\d+)\/run$/);
+  if (ingestRun) {
+    if (method !== "POST") return methodNotAllowed(method);
+    return ingestSourceRun(db, request, idFromParam(ingestRun[1]));
+  }
+
   const ingest = path.match(/^\/api\/ingest\/source\/(\d+)$/);
   if (ingest) {
     if (method !== "POST") return methodNotAllowed(method);
@@ -130,9 +137,24 @@ function methodNotAllowed(method) {
 }
 
 // POST /api/sources/:id/download — pull this source's stories now.
+// A queued/running row older than this is stale (job timeout is 20 min): a lost runner
+// must never block Download now for good.
+const RUN_STALE_MS = 25 * 60 * 1000;
+
+function runActive(source) {
+  if (source.run_state !== "queued" && source.run_state !== "running") return false;
+  const t = Date.parse(source.run_started_at);
+  return Number.isFinite(t) && Date.now() - t < RUN_STALE_MS;
+}
+
 async function sourceDownload(db, env, id, opts = {}) {
   const source = await one(db, "SELECT * FROM sources WHERE id = ?", id);
   if (!source) return notFound("source not found");
+  // Never stack a second run on a source that is still queued/downloading.
+  if (runActive(source)) {
+    const what = source.run_state === "running" ? "downloading" : "queued";
+    return json({ ok: true, dispatch: { ok: false, detail: `@${source.telegram_username} is already ${what}` } });
+  }
   const result = await dispatchDownload(env, {
     storyLink: `https://t.me/${source.telegram_username}`,
     chatId: String(env.ADMIN_ID || "").trim(),
@@ -146,6 +168,18 @@ async function sourceDownload(db, env, id, opts = {}) {
     .bind(id, status, result.detail, nowIso())
     .run();
   await db.prepare("UPDATE sources SET last_polled_at = ? WHERE id = ?").bind(nowIso(), id).run();
+  if (result.ok) {
+    await db
+      .prepare("UPDATE sources SET run_state = 'queued', run_detail = NULL, run_started_at = ?, run_finished_at = NULL WHERE id = ?")
+      .bind(nowIso(), id)
+      .run();
+  } else if (!result.queued) {
+    // dispatch itself failed (GitHub/secret problem): nothing will run, say so
+    await db
+      .prepare("UPDATE sources SET run_state = 'failed', run_detail = ?, run_started_at = ?, run_finished_at = ? WHERE id = ?")
+      .bind(String(result.detail || "dispatch failed").slice(0, 200), nowIso(), nowIso(), id)
+      .run();
+  }
   if (result.queued) {
     await notifyAdmin(env, `⚪ Dashboard: download requested for @${source.telegram_username} (workflow dispatch is off).`);
   }
@@ -187,6 +221,35 @@ async function ingestSourceSync(db, request, id) {
     .prepare("UPDATE sources SET last_seen_count = ?, last_new_count = ?, last_missing_count = ?, last_synced_at = ? WHERE id = ?")
     .bind(seen, fresh, missing, nowIso(), id)
     .run();
+  return json({ ok: true, updated: res.meta.changes || 0 });
+}
+
+// POST /api/ingest/source/:id/run {state: running|done|failed, detail?} — runner lifecycle.
+// done resets fail_streak, failed bumps it (the Overview alerts at 3+).
+async function ingestSourceRun(db, request, id) {
+  let body = null;
+  try {
+    body = await request.json();
+  } catch {
+    return bad('Body must be JSON, e.g. {"state":"done","detail":"3 new stories stored"}');
+  }
+  const state = oneOf(body && body.state, "state", ["running", "done", "failed"]);
+  const detail = str(body && body.detail, "detail", { max: 200 }) || null;
+  const now = nowIso();
+  let res;
+  if (state === "running") {
+    res = await db
+      .prepare("UPDATE sources SET run_state = 'running', run_detail = NULL, run_started_at = ?, run_finished_at = NULL WHERE id = ?")
+      .bind(now, id)
+      .run();
+  } else {
+    res = await db
+      .prepare(`UPDATE sources SET run_state = ?, run_detail = ?, run_finished_at = ?,
+                  fail_streak = CASE WHEN ? = 'failed' THEN COALESCE(fail_streak, 0) + 1 ELSE 0 END
+                WHERE id = ?`)
+      .bind(state, detail, now, state, id)
+      .run();
+  }
   return json({ ok: true, updated: res.meta.changes || 0 });
 }
 
