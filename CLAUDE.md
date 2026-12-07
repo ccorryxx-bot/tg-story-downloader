@@ -5,7 +5,7 @@ Add a row BEFORE you start editing, remove it in the push that finishes the work
 
 | Area | Who / session | Since | Notes |
 |------|---------------|-------|-------|
-| _(none)_ | | | |
+| schedule UI + daily story count (migration 0006, scheduler.js fireSchedules, api.js schedulesRoute, app.js posting times/stories-per-day, style.css) | Claude (chat session, 2026-12-07) | 2026-12-07 | default 9 PM, 2-3 random stories/day, preset time chips |
 
 ## Rules that exist because they were broken once
 - **Pull first, push always.** A push to `main` auto-deploys the Worker (Cloudflare Workers Builds, ~40 s) and
