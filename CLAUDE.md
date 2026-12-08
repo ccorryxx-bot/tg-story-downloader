@@ -5,7 +5,7 @@ Add a row BEFORE you start editing, remove it in the push that finishes the work
 
 | Area | Who / session | Since | Notes |
 |------|---------------|-------|-------|
-| scripts/, worker/src (post video metadata, ghost-run TTL, source id check, alerts) | Claude chat (Bro) | 2026-12-09 | fixing 3 production bugs |
+| _(none)_ | | | |
 
 ## Rules that exist because they were broken once
 - **Pull first, push always.** A push to `main` auto-deploys the Worker (Cloudflare Workers Builds, ~40 s) and
@@ -53,6 +53,13 @@ Add a row BEFORE you start editing, remove it in the push that finishes the work
   "No response" and Download now works again; while a run is active the Worker refuses a second dispatch for that
   source. The Sources page re-fetches its cards every 4 s only while a run is active (the add form is never rebuilt).
   Tests: `python -m unittest discover -s scripts -p "test_*.py"` (needs `pip install telethon requests`).
+- **Story video size.** SendStory answered `MEDIA_FILE_INVALID` for 13-19 MB videos (Telegram documents 30 MB).
+  Correct attributes, a thumbnail and a faststart remux did not help; re-encoding did. `post_story.py` re-encodes
+  only files over 10 MB (`shrink_if_needed`, ffmpeg from `imageio-ffmpeg`).
+- **Ghost runs.** GitHub can leave a run `queued` with no jobs; `hasActiveRun()` ignores runs older than 25 min.
+- **Source identity.** The first resolve stores `sources.peer_id`; later a different id behind the same username
+  fails the run and pauses the source (username taken over). Never overwrite a stored id automatically.
+- **One alert per failed post**, sent by the Worker as plain text; the runner only alerts if its report fails.
 - API errors: `bad()` returns a Response and call sites `throw` it; `guarded()` in `index.js` returns it as-is.
 - Uploader accounts come from GitHub secret groups, one per Telegram account, each with its own api id/hash:
   `UPLOADER_*` (label `uploader`), `UPLOADER1_*` (label `uploader1`) ... `UPLOADER5_*`. `*_SESSIONS` is a bare

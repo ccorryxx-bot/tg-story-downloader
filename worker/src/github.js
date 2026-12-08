@@ -31,6 +31,15 @@ async function dispatch(env, workflowFile, inputs) {
     : { ok: false, detail: `HTTP ${res.status} from GitHub` };
 }
 
+// Longer than any job timeout (20 min). GitHub can leave a run "queued" forever
+// with no jobs; without this cut-off one such ghost stops all polling.
+export const STALE_RUN_MS = 25 * 60 * 1000;
+
+export function isLiveRun(run, now = Date.now()) {
+  const started = Date.parse(run.run_started_at || run.created_at);
+  return Number.isNaN(started) || now - started < STALE_RUN_MS;
+}
+
 // True while a run of this workflow is queued or running. The scheduler uses it
 // so a slow run is never piled on by the next poll (Actions minutes are finite).
 export async function hasActiveRun(env, workflowFile = WORKFLOW_FILE) {
@@ -38,10 +47,10 @@ export async function hasActiveRun(env, workflowFile = WORKFLOW_FILE) {
   for (const status of ["in_progress", "queued"]) {
     try {
       const res = await fetch(
-        `https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/${workflowFile}/runs?status=${status}&per_page=1`,
+        `https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/${workflowFile}/runs?status=${status}&per_page=20`,
         { headers: { Authorization: `token ${env.GH_PAT}`, Accept: "application/vnd.github+json", "User-Agent": "tg-story-downloader-worker" } },
       );
-      if (res.ok && (await res.json()).total_count > 0) return true;
+      if (res.ok && ((await res.json()).workflow_runs || []).some((run) => isLiveRun(run))) return true;
     } catch {
       /* unknown => don't block */
     }

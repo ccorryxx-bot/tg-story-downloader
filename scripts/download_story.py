@@ -45,6 +45,19 @@ def parse_source(raw):
     return None, None
 
 
+class SourceIdentityError(Exception):
+    """The username now points at a different Telegram account than before."""
+
+
+def normalize_peer_id(value):
+    """Bare positive id from "123", -100123 or None."""
+    text = str(value or "").strip()
+    if text.startswith("-100"):
+        text = text[4:]
+    text = text.lstrip("-")
+    return int(text) if text.isdigit() else None
+
+
 class Source:
     """One story to pull: a peer plus an optional single story id."""
 
@@ -119,10 +132,13 @@ def report_run(state, detail=""):
     shows it live. Best effort: a failure here must never change the run's outcome."""
     if not ingest_ready():
         return
+    payload = {"state": state, "detail": (detail or "")[:200]}
+    if state == "failed" and RUN.get("pause"):
+        payload["pause"] = True
     try:
         r = requests.post(
             f"{INGEST_URL}/api/ingest/source/{SOURCE_ID}/run",
-            json={"state": state, "detail": (detail or "")[:200]},
+            json=payload,
             headers={"x-ingest-secret": INGEST_SECRET},
             timeout=20,
         )
@@ -180,15 +196,15 @@ def entity_display_name(entity):
     return (name or "").strip()[:120]
 
 
-def report_source_name(name):
+def report_source_name(name, peer_id=None):
     """Tell the Worker this source's Telegram name (the Pools page shows it).
     Best effort: any failure just leaves the @username as the label."""
-    if not (name and ingest_ready()):
+    if not ((name or peer_id) and ingest_ready()):
         return
     try:
         r = requests.post(
             f"{INGEST_URL}/api/ingest/source/{SOURCE_ID}/name",
-            json={"name": name},
+            json={"name": name, "peer_id": peer_id},
             headers={"x-ingest-secret": INGEST_SECRET},
             timeout=20,
         )
@@ -206,20 +222,30 @@ async def resolve_peer(client, source):
     ResolveUsername call is used because Telethon's get_entity() gives up
     with "No user has ... as username" even when the peer is a channel.
     """
+    expected = normalize_peer_id(source.peer_id)
     if source.username:
         try:
             found = await client(
                 functions.contacts.ResolveUsernameRequest(username=source.username.lstrip("@"))
             )
+        except Exception as e:
+            print(f"[WARN] username resolve failed ({type(e).__name__}); trying peer id", flush=True)
+        else:
             for entity in list(found.chats or []) + list(found.users or []):
-                report_source_name(entity_display_name(entity))
+                # A freed username can be taken by a stranger: never download theirs.
+                if expected and entity.id != expected:
+                    raise SourceIdentityError(source.label)
+                report_source_name(entity_display_name(entity), entity.id)
                 return utils.get_input_peer(entity)
             print("[WARN] resolve returned no entity", flush=True)
-        except Exception as e:
-            print(f"[WARN] username resolve failed ({e}); trying peer id", flush=True)
-    if source.peer_id:
-        return await client.get_input_entity(source.peer)
-    raise ValueError(f"cannot resolve {source.label}")
+    if expected:
+        # A fresh StringSession has no entity cache; the dialog list is the one
+        # place a renamed channel/contact can still be found by id.
+        async for dialog in client.iter_dialogs():
+            if getattr(dialog.entity, "id", None) == expected:
+                report_source_name(entity_display_name(dialog.entity), expected)
+                return utils.get_input_peer(dialog.entity)
+    raise ValueError(f"cannot resolve {source.label} (username changed or removed?)")
 
 
 async def collect_stories(client, peer):
@@ -292,6 +318,13 @@ async def fetch_stories(client, source):
 
         # Deleted/skipped items carry no media; drop them early.
         return [found[k] for k in sorted(found) if getattr(found[k], "media", None)]
+    except SourceIdentityError:
+        send_message(
+            f"🚨 {source.label}: username ကို တခြား account ယူထားပုံရတယ် (ID မကိုက်)။ "
+            "Download ရပ်ပြီး source ကို pause လုပ်လိုက်တယ်။"
+        )
+        RUN.update(fetch_failed="SourceIdentityError", pause=True)
+        return []
     except Exception as e:
         send_message(f"❌ Story fetch failed for {source.label} (privacy/expired?): {e}")
         RUN["fetch_failed"] = type(e).__name__
@@ -380,6 +413,7 @@ async def main():
 
     source = Source(username, int(story_id) if story_id else None, PEER_ID)
     track_sync = ingest_ready() and not source.single
+    RUN["pause"] = False
     report_run("running")
 
     note(f"📡 Session connecting — {source.label}...")
@@ -400,7 +434,8 @@ async def main():
         if source.single or RUN["fetch_failed"]:
             reason = f"story fetch failed ({RUN['fetch_failed']})" if RUN["fetch_failed"] else "story not found"
             RUN.update(state="failed", note=reason)
-            send_message(f"❌ No story found for {source.label} — expired, private, or empty")
+            if not RUN.get("pause"):  # the identity alert already said why
+                send_message(f"❌ No story found for {source.label} — expired, private, or empty")
             await client.disconnect()
             sys.exit(1)
         # Whole-account run that simply sees nothing right now (none posted / all expired /

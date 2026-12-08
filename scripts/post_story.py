@@ -19,10 +19,14 @@ import os
 import re
 import sys
 import asyncio
+import subprocess
 import requests
+import imageio_ffmpeg
 from telethon.sync import TelegramClient
 from telethon.sessions import StringSession
 from telethon import functions, types
+from hachoir.metadata import extractMetadata
+from hachoir.parser import createParser
 
 from uploader_accounts import discover, find
 
@@ -34,6 +38,9 @@ MEDIA_TYPE   = os.environ.get("MEDIA_TYPE", "photo").strip()
 VISIBILITY   = (os.environ.get("VISIBILITY", "public").strip() or "public")
 PERIOD_HOURS = (os.environ.get("PERIOD_HOURS", "12").strip() or "12")
 STORY_HOURS_ALLOWED = (6, 12, 24, 48)  # Telegram's story lifetimes (non-24 h ones need Premium)
+# SendStory rejected 13+ MB uploads (MEDIA_FILE_INVALID) although Telegram documents 30 MB;
+# the same clip re-encoded below 10 MB was accepted.
+MAX_VIDEO_BYTES = 10 * 1024 * 1024
 INGEST_URL   = os.environ.get("INGEST_URL", "").rstrip("/")
 INGEST_SECRET = os.environ.get("INGEST_SECRET", "")
 
@@ -41,11 +48,53 @@ BOT_TOKEN    = os.environ.get("MASTER_BOT_TOKEN", "")
 CHAT_ID      = os.environ.get("CHAT_ID", "")
 
 
+def video_metadata(path):
+    """(duration_seconds, width, height) read from the file; zeros when unreadable."""
+    try:
+        parser = createParser(path)
+        if parser is None:
+            return 0, 0, 0
+        with parser:
+            meta = extractMetadata(parser)
+        duration = meta.get("duration").total_seconds() if meta.has("duration") else 0
+        width = meta.get("width") if meta.has("width") else 0
+        height = meta.get("height") if meta.has("height") else 0
+        return duration, width, height
+    except Exception as e:
+        print(f"[WARN] video metadata unreadable: {type(e).__name__}", flush=True)
+        return 0, 0, 0
+
+
+def shrink_if_needed(path, duration, limit=MAX_VIDEO_BYTES):
+    """Return `path`, or a re-encoded copy that fits under `limit` bytes."""
+    if os.path.getsize(path) <= limit:
+        return path
+    seconds = duration or 60  # unreadable length: assume the story maximum
+    audio_kbps = 96
+    # Aim at 90 % of the limit so container overhead and rate spikes still fit.
+    video_kbps = max(200, int(limit * 0.9 * 8 / seconds / 1000) - audio_kbps)
+    video_kbps = min(video_kbps, 2500)
+    out = f"{path}.small.mp4"
+    subprocess.run(
+        [imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-y", "-i", path,
+         "-vf", "scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2",
+         "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-g", "30",
+         "-b:v", f"{video_kbps}k", "-maxrate", f"{video_kbps}k", "-bufsize", f"{video_kbps}k",
+         "-c:a", "aac", "-b:a", f"{audio_kbps}k", "-movflags", "+faststart", out],
+        check=True, timeout=600,
+    )
+    if os.path.getsize(out) > limit:
+        raise ValueError("video is still too large after re-encoding")
+    return out
+
+
 def fail(message):
     """Report a failure to the Worker, to Telegram, and exit non-zero."""
     print(f"❌ {message}", flush=True)
-    report(False, error=message)
-    if BOT_TOKEN and CHAT_ID:
+    # The Worker alerts the admin when it receives the report; only speak up here
+    # if it never got it, so one failure means one message.
+    delivered = report(False, error=message)
+    if not delivered and BOT_TOKEN and CHAT_ID:
         try:
             requests.post(
                 f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
@@ -59,16 +108,18 @@ def fail(message):
 
 def report(ok, error=None, tg_story_id=None):
     if not (INGEST_URL and INGEST_SECRET and POST_ID):
-        return
+        return False
     try:
-        requests.post(
+        r = requests.post(
             f"{INGEST_URL}/api/ingest/post/{POST_ID}",
             json={"ok": ok, "error": error, "tg_story_id": tg_story_id},
             headers={"x-ingest-secret": INGEST_SECRET},
             timeout=15,
         )
+        return r.status_code == 200
     except Exception as e:
-        print(f"[WARN] result report failed: {e}", flush=True)
+        print(f"[WARN] result report failed: {type(e).__name__}", flush=True)
+        return False
 
 
 def label_slug(label):
@@ -172,14 +223,20 @@ async def main():
     try:
         # upload_file returns a bare InputFile; SendStory needs InputMedia, so
         # the upload has to be wrapped per media type.
-        uploaded = await client.upload_file(local_path)
+        upload_path = local_path
+        if MEDIA_TYPE == "video":
+            upload_path = shrink_if_needed(local_path, video_metadata(local_path)[0])
+            duration, width, height = video_metadata(upload_path)
+            size_mb = os.path.getsize(upload_path) / 1048576
+            print(f"[INFO] video {size_mb:.1f} MB, {width}x{height}, {duration:.1f} s", flush=True)
+        uploaded = await client.upload_file(upload_path)
         if MEDIA_TYPE == "video":
             media = types.InputMediaUploadedDocument(
                 mime_type="video/mp4",
                 file=uploaded,
                 attributes=[
                     types.DocumentAttributeVideo(
-                        duration=0, w=0, h=0, supports_streaming=True
+                        duration=duration, w=width, h=height, supports_streaming=True
                     )
                 ],
             )

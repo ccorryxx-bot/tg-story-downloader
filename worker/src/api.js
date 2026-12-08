@@ -200,8 +200,13 @@ async function ingestSourceName(db, request, id) {
     return bad("Body must be JSON, e.g. {\"name\":\"Cristiano Ronaldo\"}");
   }
   const name = str(body && body.name, "name", { max: 120 });
-  if (!name) return json({ ok: true, updated: 0 });
-  const res = await db.prepare("UPDATE sources SET display_name = ? WHERE id = ?").bind(name, id).run();
+  const peerId = body && body.peer_id ? int(body.peer_id, "peer_id", { min: 1 }) : null;
+  if (!name && !peerId) return json({ ok: true, updated: 0 });
+  // peer_id is trust-on-first-use: the runner never overwrites a stored one.
+  const res = await db
+    .prepare("UPDATE sources SET display_name = COALESCE(?, display_name), peer_id = COALESCE(peer_id, ?) WHERE id = ?")
+    .bind(name || null, peerId, id)
+    .run();
   return json({ ok: true, updated: res.meta.changes || 0 });
 }
 
@@ -249,6 +254,9 @@ async function ingestSourceRun(db, request, id) {
                 WHERE id = ?`)
       .bind(state, detail, now, state, id)
       .run();
+    if (state === "failed" && body.pause === true) {
+      await db.prepare("UPDATE sources SET active = 0 WHERE id = ?").bind(id).run();
+    }
   }
   return json({ ok: true, updated: res.meta.changes || 0 });
 }

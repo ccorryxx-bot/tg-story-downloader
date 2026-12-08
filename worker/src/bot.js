@@ -256,17 +256,18 @@ export async function notifyAdmin(env, text) {
   const admin = String(env.ADMIN_ID || "").split(",")[0].trim();
   if (!admin || !env.MASTER_BOT_TOKEN) return;
   try {
-    await sendMessage(env, admin, text);
+    // Plain text: error codes and usernames contain "_", which Markdown eats.
+    await sendMessage(env, admin, text, null);
   } catch {
     // a failed notify must never fail the API call
   }
 }
 
-async function sendMessage(env, chatId, text) {
+async function sendMessage(env, chatId, text, parseMode = "Markdown") {
   const url = `https://api.telegram.org/bot${env.MASTER_BOT_TOKEN}/sendMessage`;
   await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chat_id: chatId, text, parse_mode: "Markdown" }),
+    body: JSON.stringify({ chat_id: chatId, text, ...(parseMode && { parse_mode: parseMode }) }),
   });
 }
