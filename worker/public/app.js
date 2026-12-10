@@ -583,6 +583,19 @@ function uploaderCard(u, pools, sc, extra = []) {
       field("Timezone", "မြန်မာအချိန်ဆို Asia/Yangon အတိုင်းထားပါ", tz)),
   );
 
+  const now = el("button", { class: "primary", type: "button", text: "⚡ Upload now" });
+  now.addEventListener("click", () => {
+    if (!confirm(`${title}: Save ထားတဲ့ setting အတိုင်း story တွေ အခု တင်မလား?`)) return;
+    busy(now, async () => {
+      const r = await api(`/schedules/${sc.id}/run`, { method: "POST" });
+      showBanner("good", `${title}: ${r.queued} ပုဒ် queue ဝင်ပြီ — ၁ မိနစ်အတွင်း စတင်မယ်၊ ၃ မိနစ်ခြား ထွက်မယ်`);
+      render();
+    });
+  });
+  if (sc) {
+    picker.after(el("div", { class: "actions" }, now));
+  }
+
   const save = el("button", { class: "primary", type: "button", text: "Save" });
   save.addEventListener("click", () =>
     busy(save, async () => {

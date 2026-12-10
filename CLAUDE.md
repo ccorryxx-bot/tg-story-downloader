@@ -5,7 +5,7 @@ Add a row BEFORE you start editing, remove it in the push that finishes the work
 
 | Area | Who / session | Since | Notes |
 |------|---------------|-------|-------|
-| Upload now button | Claude chat | 2026-12-10 | scheduler.js, api.js, app.js |
+| _(none)_ | | | |
 
 ## Rules that exist because they were broken once
 - **Pull first, push always.** A push to `main` auto-deploys the Worker (Cloudflare Workers Builds, ~40 s) and
@@ -68,6 +68,8 @@ Add a row BEFORE you start editing, remove it in the push that finishes the work
   accounts start `paused`; the scheduler only posts for `active` uploaders whose `session_ok = 1`.
 - The uploader **label** picks the account at post time. A label that matches no secret makes the post FAIL on
   purpose (never fall back to another account: that would post from the wrong one).
+- **Upload now** (`POST /api/schedules/:id/run` -> `uploadNow()`): queues today's `dayTarget()` count as `approved`, due now; cron sends them
+  `POST_GAP_MS` apart. Counts toward the day, so a later slot only tops up. Test: `worker/test/upload_now.test.mjs`.
 - Cooldown = the same uploader will not post the same story again within N days.
 - Only one source download / one post is dispatched per cron tick, and sync never overlaps a post: GitHub keeps just
   one pending run per concurrency group, and a Telegram session must not be open from two runners at once.

@@ -4,6 +4,7 @@ import { HttpError, json, bad, notFound, pick, str, int, oneOf, bool01, idFromPa
 import { seedIfNeeded } from "./seed.js";
 import { dispatchDownload, dispatchPost, dispatchSync } from "./github.js";
 import { notifyAdmin } from "./bot.js";
+import { uploadNow } from "./scheduler.js";
 
 function nowIso() {
   return new Date().toISOString();
@@ -410,6 +411,12 @@ async function subRoute(db, env, request, resource, id, sub) {
   if (resource === "uploaders" && sub === "pools") {
     if (request.method !== "PUT") return methodNotAllowed(request.method);
     return setUploaderPools(db, request, id);
+  }
+  if (resource === "schedules" && sub === "run") {
+    if (request.method !== "POST") return methodNotAllowed(request.method);
+    if (env.DISPATCH_ENABLED !== "true") return bad("workflow dispatch is off");
+    const out = await uploadNow(db, id);
+    return out.error ? bad(out.error) : json({ ok: true, ...out });
   }
   throw notFound(`Unknown sub-route ${resource}/${id}/${sub}`);
 }

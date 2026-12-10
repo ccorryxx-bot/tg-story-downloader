@@ -194,6 +194,55 @@ async function pickStory(db, sc) {
     .first();
 }
 
+// ── manual "Upload now" ──────────────────────────────────────────────
+
+// Queue one day's worth of stories (the saved "Stories per day") as due now.
+// The cron tick sends them; dispatching here too could post the same one twice.
+export async function uploadNow(db, scheduleId, now = new Date()) {
+  const sc = await db
+    .prepare(
+      `SELECT sc.*, u.label AS u_label, u.status AS u_status, u.session_ok AS u_session_ok,
+              u.secret_missing AS u_missing, u.dup_of AS u_dup, u.cooldown_days AS u_cooldown
+         FROM schedules sc JOIN uploaders u ON u.id = sc.uploader_id WHERE sc.id = ?`,
+    )
+    .bind(scheduleId)
+    .first();
+  if (!sc) return { error: "schedule not found" };
+  const blocked = uploaderBlock(sc);
+  if (blocked) return { error: blocked.text };
+
+  const nowMs = now.getTime();
+  const busyRow = await db
+    .prepare(
+      `SELECT 1 AS x FROM posts WHERE uploader_id = ? AND status IN ('approved', 'posting')
+          AND scheduled_for > ? AND scheduled_for <= ? LIMIT 1`,
+    )
+    .bind(sc.uploader_id, new Date(nowMs - 3600000).toISOString(), new Date(nowMs + 3600000).toISOString())
+    .first();
+  if (busyRow) return { error: "ဒီ account မှာ တင်နေဆဲ post ရှိသေးတယ် — Queue မှာ ကြည့်ပါ" };
+
+  const { y, m, d } = localYmd(nowMs, safeTz(sc.tz));
+  const want = dayTarget(sc, y, m, d);
+  let queued = 0;
+  for (let i = 0; i < want; i++) {
+    const story = await pickStory(db, sc);
+    if (!story) break;
+    // 1 ms apart: (uploader_id, scheduled_for) is unique.
+    const ins = await db
+      .prepare(
+        `INSERT OR IGNORE INTO posts (uploader_id, story_id, scheduled_for, status, attempts, created_at)
+         VALUES (?, ?, ?, 'approved', 0, ?)`,
+      )
+      .bind(sc.uploader_id, story.id, new Date(nowMs - want + i).toISOString(), now.toISOString())
+      .run();
+    queued += ins.meta.changes;
+  }
+  if (!queued) return { error: "တင်လို့ရမယ့် story မရှိဘူး (pool / cooldown စစ်ပါ)" };
+  await db.prepare("UPDATE schedules SET last_fired_at = ?, last_error = NULL WHERE id = ?").bind(now.toISOString(), sc.id).run();
+  await logRun(db, sc.id, "success", `${sc.u_label}: upload now queued ${queued}/${want}`);
+  return { queued, want };
+}
+
 // ── 3. send approved (auto-mode) posts to the runner ─────────────────
 
 async function dispatchApproved(db, env, now) {
