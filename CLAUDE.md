@@ -5,7 +5,7 @@ Add a row BEFORE you start editing, remove it in the push that finishes the work
 
 | Area | Who / session | Since | Notes |
 |------|---------------|-------|-------|
-| _(none)_ | | | |
+| Story caption filter | Copilot session (story-caption-filter) | 2026-12-11 | scripts/post_story.py, worker/src/api.js — clean captions only when posting |
 
 ## Rules that exist because they were broken once
 - **Pull first, push always.** A push to `main` auto-deploys the Worker (Cloudflare Workers Builds, ~40 s) and
