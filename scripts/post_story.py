@@ -28,6 +28,7 @@ from telethon import functions, types
 from hachoir.metadata import extractMetadata
 from hachoir.parser import createParser
 
+from caption_filter import usable_caption
 from uploader_accounts import discover, find
 
 
@@ -122,6 +123,31 @@ def report(ok, error=None, tg_story_id=None):
         return False
 
 
+def fetch_story_caption():
+    """Raw stored caption for STORY_ID, fetched over the ingest channel.
+
+    The caption is never a workflow input (dispatch inputs are visible in
+    Actions run metadata) and is never printed here. Any failure returns ""
+    so the story still posts, just without a caption; whether the caption
+    may be posted at all is usable_caption()'s call at SendStory time.
+    """
+    try:
+        r = requests.get(
+            f"{INGEST_URL}/api/ingest/story/{STORY_ID}/meta",
+            headers={"x-ingest-secret": INGEST_SECRET},
+            timeout=15,
+        )
+        if r.status_code != 200:
+            print(f"[WARN] story meta fetch HTTP {r.status_code}", flush=True)
+            return ""
+        data = r.json()
+    except Exception as e:
+        print(f"[WARN] story meta fetch failed: {type(e).__name__}", flush=True)
+        return ""
+    caption = data.get("caption") if isinstance(data, dict) else None
+    return caption if isinstance(caption, str) else ""
+
+
 def label_slug(label):
     return re.sub(r"[^A-Za-z0-9]+", "_", label).strip("_").upper()
 
@@ -191,6 +217,8 @@ async def main():
     except Exception as e:
         fail(f"media fetch failed: {e}")
 
+    raw_caption = fetch_story_caption()
+
     client = TelegramClient(
         StringSession(session), int(api_id), api_hash,
         connection_retries=None, request_retries=5,
@@ -242,12 +270,15 @@ async def main():
             )
         else:
             media = types.InputMediaUploadedPhoto(file=uploaded)
+        # Single caption gate: clean plain text only, otherwise no caption.
+        caption = usable_caption(raw_caption)
+        print(f"[INFO] story caption: {'attached' if caption else 'none'}", flush=True)
         result = await client(
             functions.stories.SendStoryRequest(
                 peer=types.InputPeerSelf(),
                 media=media,
                 privacy_rules=[rule()],
-                caption="",
+                caption=caption,
                 period=hours * 3600,
             )
         )

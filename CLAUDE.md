@@ -5,7 +5,7 @@ Add a row BEFORE you start editing, remove it in the push that finishes the work
 
 | Area | Who / session | Since | Notes |
 |------|---------------|-------|-------|
-| Story caption filter | Copilot session (story-caption-filter) | 2026-12-11 | scripts/post_story.py, worker/src/api.js — clean captions only when posting |
+| _(none)_ | | | |
 
 ## Rules that exist because they were broken once
 - **Pull first, push always.** A push to `main` auto-deploys the Worker (Cloudflare Workers Builds, ~40 s) and
@@ -70,6 +70,12 @@ Add a row BEFORE you start editing, remove it in the push that finishes the work
   purpose (never fall back to another account: that would post from the wrong one).
 - **Upload now** (`POST /api/schedules/:id/run` -> `uploadNow()`): queues today's `dayTarget()` count as `approved`, due now; cron sends them
   `POST_GAP_MS` apart. Counts toward the day, so a later slot only tops up. Test: `worker/test/upload_now.test.mjs`.
+- **Story caption on posting.** The DB caption stays exactly as stored (contact-style captions with usernames/links/phones
+  included). `GET /api/ingest/story/:id/meta` (ingest-secret only, never a workflow input) hands it to `post_story.py`;
+  `usable_caption()` (`scripts/caption_filter.py`) is the single gate before `SendStoryRequest` — the caption is attached only
+  when it is plain text with no URL/bare domain, no `@username` and no phone number (Myanmar `09…`/`+95…`, spaced/dashed,
+  Myanmar digits included), otherwise the story posts with `caption=""`. A rejected caption is never logged.
+  Tests: `scripts/test_caption_filter.py`, `worker/test/story_meta.test.mjs`.
 - Cooldown = the same uploader will not post the same story again within N days.
 - Only one source download / one post is dispatched per cron tick, and sync never overlaps a post: GitHub keeps just
   one pending run per concurrency group, and a Telegram session must not be open from two runners at once.

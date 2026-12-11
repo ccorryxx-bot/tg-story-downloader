@@ -63,6 +63,14 @@ export async function handleApi(request, url, env) {
     return ingestStory(db, env, request, url, idFromParam(ingest[1]));
   }
 
+  // The post runner fetches the stored caption here (never via workflow
+  // inputs, which are visible in Actions run metadata).
+  const ingestMeta = path.match(/^\/api\/ingest\/story\/(\d+)\/meta$/);
+  if (ingestMeta) {
+    if (method !== "GET") return methodNotAllowed(method);
+    return ingestStoryMeta(db, idFromParam(ingestMeta[1]));
+  }
+
   // The upload runner pulls the stored media and reports the outcome back.
   const ingestStoryMatch = path.match(/^\/api\/ingest\/story\/(\d+)$/);
   if (ingestStoryMatch) {
@@ -331,6 +339,14 @@ async function ingestStoryMedia(env, id) {
       "cache-control": "no-store",
     },
   });
+}
+
+// GET /api/ingest/story/:id/meta — stored caption (+ media type) for the post runner.
+// The DB row is returned exactly as stored; the runner posts the caption only
+// when it is clean plain text (scripts/caption_filter.py).
+async function ingestStoryMeta(db, id) {
+  const story = await one(db, "SELECT caption, media_type FROM stories WHERE id = ?", id);
+  return json({ caption: story.caption || "", media_type: story.media_type || "photo" });
 }
 
 // POST /api/ingest/post/:id — the runner reports the send result.
