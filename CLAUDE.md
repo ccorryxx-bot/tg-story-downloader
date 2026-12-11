@@ -13,15 +13,14 @@ Add a row BEFORE you start editing, remove it in the push that finishes the work
   deployed from a local folder only, the next push deleted it, and the source was lost.
 - **Migrations are not auto-applied.** Commit the `.sql`, apply it to D1 (MCP `d1_query` or
   `wrangler d1 migrations apply`) BEFORE the push that needs it, and record it in `d1_migrations`.
-- **Never print secrets** in workflows or scripts (a temp dump workflow once echoed `UPLOADER_SESSIONS`).
+- **Never print secrets** in workflows or scripts (a temp dump workflow once echoed a session credential).
   Report errors by exception class name only.
-- Commit author email: `ccorryxx@gmail.com`.
 
 ## How it fits together
 - `worker/` — Cloudflare Worker: dashboard (static, `public/`), JSON API (`src/api.js`), Telegram bot (`src/bot.js`),
   cron brain (`src/scheduler.js`, every minute).
 - `scripts/` + `.github/workflows/` — Telethon runners, started by the Worker through `workflow_dispatch`:
-  `download_story.py` (source -> R2), `post_story.py` (R2 -> story), `sync_uploaders.py` (who is in the secret).
+  `download_story.py` (source -> R2), `post_story.py` (R2 -> story), `sync_uploaders.py` (which uploader accounts are configured).
 - Flow: Source --poll--> stories (R2) --pool--> Uploader --schedule slot--> Queue post --Post now / auto--> posted.
 - **1 pool = 1 source account.** Creating a source auto-creates its pool (`pools.name` = `@username`, unique per source,
   index `idx_pools_one_per_source`); deleting a source deletes its pool + links. The dashboard shows the pool by the
@@ -61,16 +60,21 @@ Add a row BEFORE you start editing, remove it in the push that finishes the work
   fails the run and pauses the source (username taken over). Never overwrite a stored id automatically.
 - **One alert per failed post**, sent by the Worker as plain text; the runner only alerts if its report fails.
 - API errors: `bad()` returns a Response and call sites `throw` it; `guarded()` in `index.js` returns it as-is.
-- Uploader accounts come from GitHub secret groups, one per Telegram account, each with its own api id/hash:
-  `UPLOADER_*` (label `uploader`), `UPLOADER1_*` (label `uploader1`) ... `UPLOADER5_*`. `*_SESSIONS` is a bare
-  session or a JSON map `{"label": "session"}`. Logic + tests in `scripts/uploader_accounts.py`; both workflows
-  list the groups by name (never `toJSON(secrets)`). Dashboard "Sync accounts" runs `sync-uploaders.yml`; new
-  accounts start `paused`; the scheduler only posts for `active` uploaders whose `session_ok = 1`.
-- The uploader **label** picks the account at post time. A label that matches no secret makes the post FAIL on
-  purpose (never fall back to another account: that would post from the wrong one).
+- Uploader accounts are resolved from environment credentials by label; storage details are intentionally not
+  recorded here. Logic + tests in `scripts/uploader_accounts.py`. Dashboard "Sync accounts" runs
+  `sync-uploaders.yml`; new accounts start `paused`; the scheduler only posts for `active` uploaders whose
+  `session_ok = 1`.
+- The uploader **label** picks the account at post time. A label that matches no configured account makes the
+  post FAIL on purpose (never fall back to another account: that would post from the wrong one).
 - **Upload now** (`POST /api/schedules/:id/run` -> `uploadNow()`): queues today's `dayTarget()` count as `approved`, due now; cron sends them
   `POST_GAP_MS` apart. Counts toward the day, so a later slot only tops up. Test: `worker/test/upload_now.test.mjs`.
+- **Story caption on posting.** The DB caption stays exactly as stored (contact-style captions with usernames/links/phones
+  included). `GET /api/ingest/story/:id/meta` (authenticated ingest channel only, never a workflow input) hands it to `post_story.py`;
+  `usable_caption()` (`scripts/caption_filter.py`) is the single gate before `SendStoryRequest` — the caption is attached only
+  when it is plain text with no URL/bare domain, no `@username` and no phone number (Myanmar `09…`/`+95…`, spaced/dashed,
+  Myanmar digits included), otherwise the story posts with `caption=""`. A rejected caption is never logged.
+  Tests: `scripts/test_caption_filter.py`, `worker/test/story_meta.test.mjs`.
 - Cooldown = the same uploader will not post the same story again within N days.
 - Only one source download / one post is dispatched per cron tick, and sync never overlaps a post: GitHub keeps just
   one pending run per concurrency group, and a Telegram session must not be open from two runners at once.
-- Auth: `AUTH_MODE=token`, password in the `DASH_DEV_TOKEN` Worker secret.
+- Dashboard auth is token-based; credential storage details are intentionally not recorded here.
